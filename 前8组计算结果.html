@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<title>前8组 CFD 结果与校核</title>
+<style>
+body { font-family: "Segoe UI", "Microsoft YaHei", sans-serif; margin: 24px; color: #1a1a1a; background: #f7f8fa; }
+h1 { font-size: 1.5rem; margin-bottom: 0.2rem; }
+h2 { font-size: 1.15rem; margin-top: 2rem; border-bottom: 1px solid #ddd; padding-bottom: 4px; }
+.meta { color: #555; margin-bottom: 1.5rem; }
+.cards { display: flex; gap: 12px; flex-wrap: wrap; margin: 1rem 0 1.5rem; }
+.card { background: #fff; border: 1px solid #e2e5ea; border-radius: 8px; padding: 14px 18px; min-width: 140px; }
+.card .n { font-size: 1.6rem; font-weight: 700; }
+.card .l { font-size: 0.85rem; color: #666; }
+table { border-collapse: collapse; width: 100%; background: #fff; font-size: 0.9rem; }
+th, td { border: 1px solid #e2e5ea; padding: 6px 8px; text-align: center; }
+th { background: #eef2f7; }
+tr.fail { background: #fff5f5; }
+tr.mock { background: #fffbeb; }
+tr.ok { background: #f3faf4; }
+.err { text-align: left; color: #a33; max-width: 320px; word-break: break-all; }
+.left { text-align: left; }
+.mocktag { background: #fff3cd; color: #856404; padding: 1px 6px; border-radius: 4px; font-size: 0.75rem; }
+.realtag { background: #d4edda; color: #155724; padding: 1px 6px; border-radius: 4px; font-size: 0.75rem; }
+.failtag { background: #f8d7da; color: #721c24; padding: 1px 6px; border-radius: 4px; font-size: 0.75rem; }
+.note { color: #444; font-size: 0.92rem; line-height: 1.65; }
+.warn { background: #fff4e5; border: 1px solid #f0c48a; border-left: 4px solid #e8912d;
+  border-radius: 6px; padding: 10px 16px; margin: 1rem 0; color: #7a4a12; font-size: 0.9rem; }
+.okbox { background: #eef8f0; border: 1px solid #b7dfc1; border-left: 4px solid #2f8f4e;
+  border-radius: 6px; padding: 10px 16px; margin: 1rem 0; color: #1d5c32; font-size: 0.9rem; }
+ul { margin: 6px 0 0; padding-left: 20px; }
+</style>
+</head>
+<body>
+<h1>前 8 组 CFD 计算结果</h1>
+<p class="meta">数据源: data/database/cfd_batch_results.csv（批处理最终落盘） &nbsp;|&nbsp; 工况: doe_01–doe_08，均为空塔、表观液速 5 m/h、气液比 8</p>
+
+<div class="cards">
+  <div class="card"><div class="n">8</div><div class="l">案例数</div></div>
+  <div class="card"><div class="n">4</div><div class="l">Fluent 跑通</div></div>
+  <div class="card"><div class="n">3</div><div class="l">回退 Mock</div></div>
+  <div class="card"><div class="n">1</div><div class="l">失败</div></div>
+</div>
+
+<div class="warn">
+<b>总判断：公式量级正常，不能当完整 Fluent 流场样本。</b>
+<ul>
+<li>HRT、表观液速、静液压降、N 随高径比变化，彼此对得上。</li>
+<li>HRT / N / 总压降实际都来自经验公式，不是示踪或 Fluent 场积分。</li>
+<li>Fluent 摩擦压降全部提取失败；结果目录里没有 cas.h5。</li>
+<li>当时有多路批处理并行，doe_02 几何被冲掉；doe_08 卡了约 34.7 小时后回退 Mock，随后 SpaceClaim 失效。</li>
+</ul>
+</div>
+
+<h2>逐案结论</h2>
+<table>
+<thead>
+<tr>
+<th>Case</th><th>判定</th><th>求解路径</th><th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr class="ok"><td>doe_01</td><td>基本正常</td><td><span class="realtag">Fluent</span></td><td class="left">几何/网格/600 步求解走通。HRT=24 min = V/Q。压降 19585 Pa = ρgH。摩擦分项为空。</td></tr>
+<tr class="fail"><td>doe_02</td><td>失败</td><td><span class="failtag">失败</span></td><td class="left">STP 找不到。并行建模互相覆盖，本行无有效结果。日志里另有一次曾算出 HRT=48 min、ΔP=39170 Pa，与 H=4 m 相符，但未写入最终 CSV。</td></tr>
+<tr class="ok"><td>doe_03</td><td>基本正常</td><td><span class="realtag">Fluent</span></td><td class="left">H/D=6，N=3.23，高于矮塔，方向对。HRT=72 min，ΔP=58754 Pa = ρgH。</td></tr>
+<tr class="ok"><td>doe_04</td><td>基本正常</td><td><span class="realtag">Fluent</span></td><td class="left">H/D=5.33，N=3.01，夹在 doe_03 与 doe_05 之间。HRT=96 min，ΔP=78339 Pa。</td></tr>
+<tr class="ok"><td>doe_05</td><td>基本正常</td><td><span class="realtag">Fluent</span></td><td class="left">最大塔 H=10 m。HRT=120 min，N=2.90（H/D=5），ΔP=97924 Pa。网格 17.9 万，未超 20 万。</td></tr>
+<tr class="mock"><td>doe_06</td><td>数正常，源不可用</td><td><span class="mocktag">Mock</span></td><td class="left">H/D=8 最细长，N=3.88 最大，合理。HRT=48 min。Fluent 启动后连接被掐，回退公式。耗时 305 s，不像完整 600 步。</td></tr>
+<tr class="mock"><td>doe_07</td><td>数正常，源不可用</td><td><span class="mocktag">Mock</span></td><td class="left">H/D=4，N=2.56，与 doe_01 相同，符合公式。耗时 199 s，连接重置后回退 Mock。</td></tr>
+<tr class="mock"><td>doe_08</td><td>过程异常</td><td><span class="mocktag">Mock</span></td><td class="left">HRT/N/压降与 H=6 m、H/D=5 一致。墙钟 124825 s（约 34.7 h），Fluent 未成功，09:51 才回退 Mock，随后 09–48 建模全部空日志失败。</td></tr>
+</tbody>
+</table>
+
+<h2>物理量校核</h2>
+<div class="okbox">
+下列量对成功/Mock 行都对得上（ρ=998.2 kg/m³，g=9.81）。说明公式链路没算错，但不能证明 Fluent 流场可信。
+</div>
+<table>
+<thead>
+<tr>
+<th>Case</th><th>H/D</th><th>V/Q 理论 HRT (min)</th><th>记录 HRT (min)</th><th>ρgH (Pa)</th><th>记录总压降 (Pa)</th><th>记录 N</th><th>HRT 偏差</th><th>压降偏差</th>
+</tr>
+</thead>
+<tbody>
+<tr><td>doe_01</td><td>4.00</td><td>24.00</td><td>23.994</td><td>19585</td><td>19584.9</td><td>2.56</td><td>&lt;0.1%</td><td>&lt;0.1%</td></tr>
+<tr class="fail"><td>doe_02</td><td>5.00</td><td>48.00</td><td>-</td><td>39169</td><td>-</td><td>-</td><td>无数据</td><td>无数据</td></tr>
+<tr><td>doe_03</td><td>6.00</td><td>72.00</td><td>72.000</td><td>58754</td><td>58754.3</td><td>3.23</td><td>0</td><td>&lt;0.1%</td></tr>
+<tr><td>doe_04</td><td>5.33</td><td>96.00</td><td>95.997</td><td>78339</td><td>78338.9</td><td>3.01</td><td>&lt;0.1%</td><td>&lt;0.1%</td></tr>
+<tr><td>doe_05</td><td>5.00</td><td>120.00</td><td>120.000</td><td>97923</td><td>97923.6</td><td>2.90</td><td>0</td><td>&lt;0.1%</td></tr>
+<tr><td>doe_06</td><td>8.00</td><td>47.99</td><td>47.988</td><td>39169</td><td>39169.6</td><td>3.88</td><td>&lt;0.1%</td><td>&lt;0.1%</td></tr>
+<tr><td>doe_07</td><td>4.00</td><td>96.00</td><td>96.000</td><td>78339</td><td>78338.9</td><td>2.56</td><td>0</td><td>&lt;0.1%</td></tr>
+<tr><td>doe_08</td><td>5.00</td><td>72.00</td><td>71.998</td><td>58754</td><td>58754.3</td><td>2.90</td><td>&lt;0.1%</td><td>&lt;0.1%</td></tr>
+</tbody>
+</table>
+<p class="note">N 随 H/D 升高：doe_01/07（4.0）→ 2.56；doe_05/08（5.0）→ 2.90；doe_04（5.33）→ 3.01；doe_03（6.0）→ 3.23；doe_06（8.0）→ 3.88。空塔经验关联方向正确。8 组持气率都是 0.0257，因为表观气速几乎相同（约 0.011 m/s），也是公式而不是 Fluent 气相分数。</p>
+
+<h2>工况与流场记录</h2>
+<table>
+<thead>
+<tr>
+<th>Case</th><th>状态</th><th>H (m)</th><th>D (m)</th><th>液流量 (m3/h)</th><th>气流量 (m3/h)</th>
+<th>有效容积 (m3)</th><th>表观液速 (m/h)</th>
+<th>HRT (min)</th><th>N-CSTR</th><th>σ/τ</th><th>持气率</th><th>耗时 (s)</th>
+</tr>
+</thead>
+<tbody>
+<tr class="ok"><td>doe_01 <span class="realtag">Fluent</span></td><td>ok</td><td>2.00</td><td>0.50</td><td>0.98</td><td>7.86</td><td>0.3927</td><td>5.00</td><td>23.99</td><td>2.56</td><td>0.625</td><td>0.0257</td><td>1146</td></tr>
+<tr class="fail"><td>doe_02 <span class="failtag">失败</span></td><td>failed</td><td>4.00</td><td>0.80</td><td>2.51</td><td>20.10</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td></tr>
+<tr class="ok"><td>doe_03 <span class="realtag">Fluent</span></td><td>ok</td><td>6.00</td><td>1.00</td><td>3.93</td><td>31.42</td><td>4.7124</td><td>5.00</td><td>72.00</td><td>3.23</td><td>0.556</td><td>0.0257</td><td>1204</td></tr>
+<tr class="ok"><td>doe_04 <span class="realtag">Fluent</span></td><td>ok</td><td>8.00</td><td>1.50</td><td>8.84</td><td>70.69</td><td>14.1372</td><td>5.00</td><td>96.00</td><td>3.01</td><td>0.576</td><td>0.0257</td><td>1372</td></tr>
+<tr class="ok"><td>doe_05 <span class="realtag">Fluent</span></td><td>ok</td><td>10.00</td><td>2.00</td><td>15.71</td><td>125.66</td><td>31.4159</td><td>5.00</td><td>120.00</td><td>2.90</td><td>0.587</td><td>0.0257</td><td>1596</td></tr>
+<tr class="mock"><td>doe_06 <span class="mocktag">Mock</span></td><td>ok</td><td>4.00</td><td>0.50</td><td>0.98</td><td>7.86</td><td>0.7854</td><td>5.00</td><td>47.99</td><td>3.88</td><td>0.508</td><td>0.0257</td><td>305</td></tr>
+<tr class="mock"><td>doe_07 <span class="mocktag">Mock</span></td><td>ok</td><td>8.00</td><td>2.00</td><td>15.71</td><td>125.66</td><td>25.1327</td><td>5.00</td><td>96.00</td><td>2.56</td><td>0.625</td><td>0.0257</td><td>199</td></tr>
+<tr class="mock"><td>doe_08 <span class="mocktag">Mock</span></td><td>ok</td><td>6.00</td><td>1.20</td><td>5.66</td><td>45.24</td><td>6.7858</td><td>5.00</td><td>72.00</td><td>2.90</td><td>0.587</td><td>0.0257</td><td>124825</td></tr>
+</tbody>
+</table>
+
+<h2>压降分项</h2>
+<p class="note">总压降几乎等于静液柱。布气板约 0.2 Pa。床层为 0（这 8 组都是空塔）。Fluent 摩擦全空，所以总压降不是从流场积分来的。</p>
+<table>
+<thead>
+<tr><th>Case</th><th>静液柱 (Pa)</th><th>床层 Ergun (Pa)</th><th>布气板 (Pa)</th><th>Fluent 摩擦 (Pa)</th><th>总压降 (Pa)</th><th>来源</th></tr>
+</thead>
+<tbody>
+<tr><td>doe_01</td><td>19584.7</td><td>0</td><td>0.2</td><td>-</td><td>19584.9</td><td>仅经验式</td></tr>
+<tr class="fail"><td>doe_02</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>失败</td></tr>
+<tr><td>doe_03</td><td>58754.1</td><td>0</td><td>0.2</td><td>-</td><td>58754.3</td><td>仅经验式</td></tr>
+<tr><td>doe_04</td><td>78338.7</td><td>0</td><td>0.2</td><td>-</td><td>78338.9</td><td>仅经验式</td></tr>
+<tr><td>doe_05</td><td>97923.4</td><td>0</td><td>0.2</td><td>-</td><td>97923.6</td><td>仅经验式</td></tr>
+<tr><td>doe_06</td><td>39169.4</td><td>0</td><td>0.2</td><td>-</td><td>39169.6</td><td>仅经验式</td></tr>
+<tr><td>doe_07</td><td>78338.7</td><td>0</td><td>0.2</td><td>-</td><td>78338.9</td><td>仅经验式</td></tr>
+<tr><td>doe_08</td><td>58754.1</td><td>0</td><td>0.2</td><td>-</td><td>58754.3</td><td>仅经验式</td></tr>
+</tbody>
+</table>
+
+<h2>网格</h2>
+<p class="note">设计上限 20 万单元。网格体积略大于塔体容积，是进液管和顶出气凸台，属正常。</p>
+<table>
+<thead>
+<tr><th>Case</th><th>几何体积 (m3)</th><th>网格体积 (m3)</th><th>最大尺寸 (mm)</th><th>最小尺寸 (mm)</th><th>实际单元数</th></tr>
+</thead>
+<tbody>
+<tr><td>doe_01</td><td>0.393</td><td>0.404</td><td>27.2</td><td>9.1</td><td>181581</td></tr>
+<tr class="fail"><td>doe_02</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td></tr>
+<tr><td>doe_03</td><td>4.712</td><td>4.760</td><td>62.0</td><td>20.7</td><td>180772</td></tr>
+<tr><td>doe_04</td><td>14.137</td><td>14.254</td><td>89.3</td><td>29.8</td><td>180049</td></tr>
+<tr><td>doe_05</td><td>31.416</td><td>31.639</td><td>116.5</td><td>38.8</td><td>179263</td></tr>
+<tr><td>doe_06</td><td>0.785</td><td>0.796</td><td>34.2</td><td>11.4</td><td>179561</td></tr>
+<tr><td>doe_07</td><td>25.133</td><td>25.356</td><td>108.2</td><td>36.1</td><td>179983</td></tr>
+<tr><td>doe_08</td><td>6.786</td><td>6.857</td><td>70.0</td><td>23.3</td><td>179206</td></tr>
+</tbody>
+</table>
+
+<h2>异常原因（过程，不是公式）</h2>
+<ol class="note">
+<li>22 日晚启动了不止一个批处理，SpaceClaim / Prime / Fluent 抢文件和端口。</li>
+<li>doe_02 最终 CSV 为 STP 缺失；同一时段日志里另有进程曾把 doe_02 算完。</li>
+<li>doe_06/07 Fluent 报 Stream removed / Connection reset，按设计回退 Mock，所以 solver_mock=True。</li>
+<li>doe_08 从 22 日 23:11 卡到 24 日 09:51，回退 Mock 后 SpaceClaim 空日志，09–48 全部失败。</li>
+<li>示踪已关闭，N 与 HRT 本来就不会从 Fluent 出口浓度来。</li>
+<li>cfd_workspace/fluent_results 下目前只有 RTD CSV，没有 result_doe_0x.cas.h5。</li>
+</ol>
+
+<p class="note">若要这 8 组成为可用训练样本：只保留一条批处理、重跑 doe_02 与 doe_06–08，并修好 Fluent 摩擦压降提取。当前这 8 行里，公式侧可以引用；流场侧只有 doe_01/03/04/05 证明求解器跑通，场文件未保留。</p>
+</body>
+</html>

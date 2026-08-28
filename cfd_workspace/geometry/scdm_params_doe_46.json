@@ -1,0 +1,13 @@
+{
+  "reactor_height": 10.0,
+  "reactor_diameter": 2.0,
+  "gas_inlet_diameter": 2.0,
+  "liquid_inlet_diameter": 0.2,
+  "has_catalyst": "True",
+  "split_catalyst": "False",
+  "catalyst_bed_height": 2.0,
+  "cut_depth": 0.05,
+  "nozzle_extra": 0.05,
+  "out_dir": "D:\\cursor\\AI Ozonation platform\\Ozone_AI_CFD_Platform\\cfd_workspace\\geometry",
+  "case_id": "doe_46"
+}

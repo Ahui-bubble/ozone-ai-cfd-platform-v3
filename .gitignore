@@ -1,0 +1,39 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.ipynb_checkpoints/
+
+# Secrets
+.env
+.env.*
+.streamlit/secrets.toml
+
+# Data tables and model weights (kept local)
+data/
+models/weights/
+*.pkl
+*.joblib
+*.pt
+*.pth
+
+# Runtime
+logs/
+*.log
+
+# CFD / Ansys artifacts
+*.cas
+*.dat
+*.msh
+*.cas.h5
+*.dat.h5
+*.trn
+*.out
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

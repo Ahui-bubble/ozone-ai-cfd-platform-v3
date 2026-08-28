@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<title>CFD 批处理结果报告</title>
+<style>
+body { font-family: "Segoe UI", "Microsoft YaHei", sans-serif; margin: 24px; color: #1a1a1a; background: #f7f8fa; }
+h1 { font-size: 1.5rem; margin-bottom: 0.2rem; }
+h2 { font-size: 1.15rem; margin-top: 2rem; border-bottom: 1px solid #ddd; padding-bottom: 4px; }
+.meta { color: #555; margin-bottom: 1.5rem; }
+.cards { display: flex; gap: 12px; flex-wrap: wrap; margin: 1rem 0 1.5rem; }
+.card { background: #fff; border: 1px solid #e2e5ea; border-radius: 8px; padding: 14px 18px; min-width: 140px; }
+.card .n { font-size: 1.6rem; font-weight: 700; }
+.card .l { font-size: 0.85rem; color: #666; }
+table { border-collapse: collapse; width: 100%; background: #fff; font-size: 0.9rem; }
+th, td { border: 1px solid #e2e5ea; padding: 6px 8px; text-align: center; }
+th { background: #eef2f7; }
+tr.fail { background: #fff5f5; }
+.err { text-align: left; color: #a33; max-width: 280px; word-break: break-all; }
+.mock { background: #fff3cd; color: #856404; padding: 1px 6px; border-radius: 4px; font-size: 0.75rem; }
+.real { background: #d4edda; color: #155724; padding: 1px 6px; border-radius: 4px; font-size: 0.75rem; }
+.note { color: #666; font-size: 0.9rem; line-height: 1.6; }
+.warn { background: #fff4e5; border: 1px solid #f0c48a; border-left: 4px solid #e8912d;
+  border-radius: 6px; padding: 10px 16px; margin: 1rem 0; color: #7a4a12; font-size: 0.9rem; }
+.warn ul { margin: 6px 0 0; padding-left: 20px; }
+</style>
+</head>
+<body>
+<h1>催化臭氧氧化反应器 CFD 批处理结果</h1>
+<p class="meta">生成时间: 2026-08-24 09:51:22 &nbsp;|&nbsp; 数据源: doe_flowfield_ml.csv &nbsp;|&nbsp; HRT/N 来自公式, 未开示踪</p>
+
+<div class="cards">
+  <div class="card"><div class="n">48</div><div class="l">总案例数</div></div>
+  <div class="card"><div class="n">7</div><div class="l">成功</div></div>
+  <div class="card"><div class="n">41</div><div class="l">失败</div></div>
+  <div class="card"><div class="n">4</div><div class="l">真实 Fluent 求解</div></div>
+</div>
+<div class="warn"><b>数据完整性提示</b><ul><li>有 41 个 case 未成功 (doe_02, doe_09, doe_10, doe_11, doe_12, doe_13, doe_14, doe_15, doe_16, doe_17, doe_18, doe_19, doe_20, doe_21, doe_22, doe_23, doe_24, doe_25, doe_26, doe_27, doe_28, doe_29, doe_30, doe_31, doe_32, doe_33, doe_34, doe_35, doe_36, doe_37, doe_38, doe_39, doe_40, doe_41, doe_42, doe_43, doe_44, doe_45, doe_46, doe_47, doe_48), 其数据缺失, 汇总统计不代表完整工况集。</li></ul></div>
+
+<h2>工况与流场特征</h2>
+<p class="note">
+<b>有效水容积</b>已扣除催化剂骨架体积 (床层按 0.45 空隙率折算, 即 55% 体积被固体占据),
+<b>HRT</b> = 有效水容积 / 进液流量, 因此同尺寸下含催化剂工况的 HRT 反而更短, 属正常。<br/>
+<b>表观液速</b>按空塔截面折算 (流量/塔截面积), 工程常用区间约 5~20 m/h, 可据此判断 DOE 流量是否偏离实际。<br/>
+<b>N-CSTR</b> 为等效串联全混釜数, 衡量返混: 1 为全混釜, 越大越接近平推流。
+<b>σ/τ</b> = 1/√N 是停留时间的相对离散度, 0 为理想平推流, 1 为全混釜, 比 N 更直观。<br/>
+<b>DOE 标称去除率</b>取自工况表 simulated_cod_removal_rate, 是人工设定值,
+不参与本模块任何计算 (本轮为气液双相流场, 无化学反应), 仅留作模块3 算出结果后的对照基准。<br/>
+<b>耗时</b>为该 case 的墙钟总时间, 含 SCDM 建模、Prime 网格、Fluent 求解全过程, 是流程性能指标而非物理量。
+</p>
+<table>
+<thead>
+<tr>
+<th>Case</th><th>状态</th><th>H (m)</th><th>D (m)</th><th>催化剂</th><th>床层 (m)</th>
+<th>液流量 (m3/h)</th><th>气流量 (m3/h)</th>
+<th>有效水容积 (m3)</th><th>表观液速 (m/h)</th>
+<th>HRT (min)</th><th>N-CSTR</th><th>σ/τ</th><th>持气率</th>
+<th>DOE 标称去除率</th><th>耗时 (s)</th><th>错误</th>
+</tr>
+</thead>
+<tbody>
+<tr class='ok'><td>doe_01 <span class="real">Fluent</span></td><td>ok</td><td>2.00</td><td>0.50</td><td>否</td><td>0.00</td><td>0.98</td><td>7.86</td><td>0.3927</td><td>5.00</td><td>23.99</td><td>2.56</td><td>0.625</td><td>0.0257</td><td>-</td><td>1146.0</td><td></td></tr><tr class='fail'><td>doe_02</td><td>failed</td><td>4.00</td><td>0.80</td><td>否</td><td>0.00</td><td>2.51</td><td>20.10</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td class="err">FileNotFoundError: Given file name "D:\cursor\AI Ozonation platform\Ozone_AI_CFD_Platform\cfd_workspace\geometry\reactor_doe_02.stp" is not found on local disk</td></tr><tr class='ok'><td>doe_03 <span class="real">Fluent</span></td><td>ok</td><td>6.00</td><td>1.00</td><td>否</td><td>0.00</td><td>3.93</td><td>31.42</td><td>4.7124</td><td>5.00</td><td>72.00</td><td>3.23</td><td>0.556</td><td>0.0257</td><td>-</td><td>1204.2</td><td></td></tr><tr class='ok'><td>doe_04 <span class="real">Fluent</span></td><td>ok</td><td>8.00</td><td>1.50</td><td>否</td><td>0.00</td><td>8.84</td><td>70.69</td><td>14.1372</td><td>5.00</td><td>96.00</td><td>3.01</td><td>0.576</td><td>0.0257</td><td>-</td><td>1372.0</td><td></td></tr><tr class='ok'><td>doe_05 <span class="real">Fluent</span></td><td>ok</td><td>10.00</td><td>2.00</td><td>否</td><td>0.00</td><td>15.71</td><td>125.66</td><td>31.4159</td><td>5.00</td><td>120.00</td><td>2.90</td><td>0.587</td><td>0.0257</td><td>-</td><td>1596.0</td><td></td></tr><tr class='ok'><td>doe_06 <span class="mock">Mock</span></td><td>ok</td><td>4.00</td><td>0.50</td><td>否</td><td>0.00</td><td>0.98</td><td>7.86</td><td>0.7854</td><td>5.00</td><td>47.99</td><td>3.88</td><td>0.508</td><td>0.0257</td><td>-</td><td>305.3</td><td></td></tr><tr class='ok'><td>doe_07 <span class="mock">Mock</span></td><td>ok</td><td>8.00</td><td>2.00</td><td>否</td><td>0.00</td><td>15.71</td><td>125.66</td><td>25.1327</td><td>5.00</td><td>96.00</td><td>2.56</td><td>0.625</td><td>0.0257</td><td>-</td><td>198.7</td><td></td></tr><tr class='ok'><td>doe_08 <span class="mock">Mock</span></td><td>ok</td><td>6.00</td><td>1.20</td><td>否</td><td>0.00</td><td>5.66</td><td>45.24</td><td>6.7858</td><td>5.00</td><td>72.00</td><td>2.90</td><td>0.587</td><td>0.0257</td><td>-</td><td>124825.2</td><td></td></tr><tr class='fail'><td>doe_09</td><td>failed</td><td>2.00</td><td>0.50</td><td>否</td><td>0.00</td><td>3.93</td><td>31.42</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td class="err">RuntimeError: case doe_09: SCDM 建模未成功 (日志缺少成功标记)。日志:
+(空)</td></tr><tr class='fail'><td>doe_10</td><td>failed</td><td>4.00</td><td>0.80</td><td>否</td><td>0.00</td><td>10.05</td><td>80.42</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td class="err">RuntimeError: case doe_10: SCDM 建模未成功 (日志缺少成功标记)。日志:
+(空)</td></tr><tr class='fail'><td>doe_11</td><td>failed</td><td>6.00</td><td>1.00</td><td>否</td><td>0.00</td><td>15.71</td><td>125.66</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td class="err">RuntimeError: case doe_11: SCDM 建模未成功 (日志缺少成功标记)。日志:
+(空)</td></tr><tr class='fail'><td>doe_12</td><td>failed</td><td>8.00</td><td>1.50</td><td>否</td><td>0.00</td><td>35.34</td><td>282.74</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td class="err">RuntimeError: case doe_12: SCDM 建模未成功 (日志缺少成功标记)。日志:
+(空)</td></tr><tr class='fail'><td>doe_13</td><td>failed</td><td>10.00</td><td>2.00</td><td>否</td><td>0.00</td><td>62.83</td><td>502.66</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td class="err">RuntimeError: case doe_13: SCDM 建模未成功 (日志缺少成功标记)。日志:
+(空)</td></tr><tr class='fail'><td>doe_14</td><td>failed</td><td>4.00</td><td>0.50</td><td>否</td><td>0.00</td><td>3.93</td><td>31.42</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td class="err">RuntimeError: case doe_14: SCDM 建模未成功 (日志缺少成功标记)。日志:
+(空)</td></tr><tr class='fail'><td>doe_15</td><td>failed</td><td>8.00</td><td>2.00</td><td>否</td><td>0.00</td><td>62.83</td><td>502.66</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td class="err">RuntimeError: case doe_15: SCDM 建模未成功 (日志缺少成功标记)。日志:
+(空)</td></tr><tr class='fail'><td>doe_16</td><td>failed</td><td>6.00</td><td>1.20</td><td>否</td><td>0.00</td><td>22.62</td><td>180.95</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td class="err">RuntimeError: case doe_16: SCDM 建模未成功 (日志缺少成功标记)。日志:
+(空)</td></tr><tr class='fail'><td>doe_17</td><td>failed</td><td>2.00</td><td>0.50</td><td>是</td><td>0.70</td><td>1.96</td><td>15.70</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td class="err">RuntimeError: case doe_17: SCDM 建模未成功 (日志缺少成功标记)。日志:
+(空)</td></tr><tr class='fail'><td>doe_18</td><td>failed</td><td>4.00</td><td>0.80</td><td>是</td><td>1.40</td><td>5.03</td><td>40.22</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td class="err">RuntimeError: case doe_18: SCDM 建模未成功 (日志缺少成功标记)。日志:
+(空)</td></tr><tr class='fail'><td>doe_19</td><td>failed</td><td>6.00</td><td>1.00</td><td>是</td><td>2.10</td><td>7.85</td><td>62.83</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td class="err">RuntimeError: case doe_19: SCDM 建模未成功 (日志缺少成功标记)。日志:
+(空)</td></tr><tr class='fail'><td>doe_20</td><td>failed</td><td>8.00</td><td>1.50</td><td>是</td><td>2.80</td><td>17.67</td><td>141.37</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td class="err">RuntimeError: case doe_20: SCDM 建模未成功 (日志缺少成功标记)。日志:
+(空)</td></tr><tr class='fail'><td>doe_21</td><td>failed</td><td>10.00</td><td>2.00</td><td>是</td><td>3.50</td><td>31.42</td><td>251.33</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td class="err">RuntimeError: case doe_21: SCDM 建模未成功 (日志缺少成功标记)。日志:
+(空)</td></tr><tr class='fail'><td>doe_22</td><td>failed</td><td>4.00</td><td>0.50</td><td>是</td><td>1.40</td><td>1.96</td><td>15.70</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td class="err">RuntimeError: case doe_22: SCDM 建模未成功 (日志缺少成功标记)。日志:
+(空)</td></tr><tr class='fail'><td>doe_23</td><td>failed</td><td>8.00</td><td>2.00</td><td>是</td><td>2.80</td><td>31.42</td><td>251.33</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td class="err">RuntimeError: case doe_23: SCDM 建模未成功 (日志缺少成功标记)。日志:
+(空)</td></tr><tr class='fail'><td>doe_24</td><td>failed</td><td>6.00</td><td>1.20</td><td>是</td><td>2.10</td><td>11.31</td><td>90.48</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td class="err">RuntimeError: case doe_24: SCDM 建模未成功 (日志缺少成功标记)。日志:
+(空)</td></tr><tr class='fail'><td>doe_25</td><td>failed</td><td>4.00</td><td>0.80</td><td>否</td><td>0.00</td><td>5.03</td><td>20.11</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td class="err">RuntimeError: case doe_25: SCDM 建模未成功 (日志缺少成功标记)。日志:
+(空)</td></tr><tr class='fail'><td>doe_26</td><td>failed</td><td>4.00</td><td>0.80</td><td>否</td><td>0.00</td><td>5.03</td><td>60.32</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td class="err">RuntimeError: case doe_26: SCDM 建模未成功 (日志缺少成功标记)。日志:
+(空)</td></tr><tr class='fail'><td>doe_27</td><td>failed</td><td>4.00</td><td>0.80</td><td>是</td><td>1.40</td><td>5.03</td><td>20.11</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td class="err">RuntimeError: case doe_27: SCDM 建模未成功 (日志缺少成功标记)。日志:
+(空)</td></tr><tr class='fail'><td>doe_28</td><td>failed</td><td>4.00</td><td>0.80</td><td>是</td><td>1.40</td><td>5.03</td><td>60.32</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td class="err">RuntimeError: case doe_28: SCDM 建模未成功 (日志缺少成功标记)。日志:
+(空)</td></tr><tr class='fail'><td>doe_29</td><td>failed</td><td>8.00</td><td>1.50</td><td>否</td><td>0.00</td><td>17.67</td><td>70.68</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td class="err">RuntimeError: case doe_29: SCDM 建模未成功 (日志缺少成功标记)。日志:
+(空)</td></tr><tr class='fail'><td>doe_30</td><td>failed</td><td>8.00</td><td>1.50</td><td>否</td><td>0.00</td><td>17.67</td><td>212.05</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td class="err">RuntimeError: case doe_30: SCDM 建模未成功 (日志缺少成功标记)。日志:
+(空)</td></tr><tr class='fail'><td>doe_31</td><td>failed</td><td>8.00</td><td>1.50</td><td>是</td><td>2.80</td><td>17.67</td><td>70.68</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td class="err">RuntimeError: case doe_31: SCDM 建模未成功 (日志缺少成功标记)。日志:
+(空)</td></tr><tr class='fail'><td>doe_32</td><td>failed</td><td>8.00</td><td>1.50</td><td>是</td><td>2.80</td><td>17.67</td><td>212.05</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td class="err">RuntimeError: case doe_32: SCDM 建模未成功 (日志缺少成功标记)。日志:
+(空)</td></tr><tr class='fail'><td>doe_33</td><td>failed</td><td>4.00</td><td>1.00</td><td>否</td><td>0.00</td><td>11.78</td><td>70.69</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td class="err">RuntimeError: case doe_33: SCDM 建模未成功 (日志缺少成功标记)。日志:
+(空)</td></tr><tr class='fail'><td>doe_34</td><td>failed</td><td>4.00</td><td>1.00</td><td>是</td><td>0.80</td><td>11.78</td><td>70.69</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td class="err">RuntimeError: case doe_34: SCDM 建模未成功 (日志缺少成功标记)。日志:
+(空)</td></tr><tr class='fail'><td>doe_35</td><td>failed</td><td>6.00</td><td>0.80</td><td>否</td><td>0.00</td><td>3.77</td><td>37.70</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td class="err">RuntimeError: case doe_35: SCDM 建模未成功 (日志缺少成功标记)。日志:
+(空)</td></tr><tr class='fail'><td>doe_36</td><td>failed</td><td>6.00</td><td>0.80</td><td>是</td><td>3.00</td><td>7.54</td><td>37.70</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td class="err">RuntimeError: case doe_36: SCDM 建模未成功 (日志缺少成功标记)。日志:
+(空)</td></tr><tr class='fail'><td>doe_37</td><td>failed</td><td>6.00</td><td>1.50</td><td>否</td><td>0.00</td><td>22.09</td><td>176.71</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td class="err">RuntimeError: case doe_37: SCDM 建模未成功 (日志缺少成功标记)。日志:
+(空)</td></tr><tr class='fail'><td>doe_38</td><td>failed</td><td>6.00</td><td>1.50</td><td>是</td><td>1.20</td><td>13.25</td><td>159.05</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td class="err">RuntimeError: case doe_38: SCDM 建模未成功 (日志缺少成功标记)。日志:
+(空)</td></tr><tr class='fail'><td>doe_39</td><td>failed</td><td>8.00</td><td>1.00</td><td>否</td><td>0.00</td><td>11.78</td><td>47.12</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td class="err">RuntimeError: case doe_39: SCDM 建模未成功 (日志缺少成功标记)。日志:
+(空)</td></tr><tr class='fail'><td>doe_40</td><td>failed</td><td>8.00</td><td>1.00</td><td>是</td><td>4.00</td><td>3.93</td><td>47.12</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td class="err">RuntimeError: case doe_40: SCDM 建模未成功 (日志缺少成功标记)。日志:
+(空)</td></tr><tr class='fail'><td>doe_41</td><td>failed</td><td>8.00</td><td>1.20</td><td>否</td><td>0.00</td><td>14.14</td><td>84.82</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td class="err">RuntimeError: case doe_41: SCDM 建模未成功 (日志缺少成功标记)。日志:
+(空)</td></tr><tr class='fail'><td>doe_42</td><td>failed</td><td>8.00</td><td>1.20</td><td>是</td><td>1.60</td><td>19.79</td><td>197.92</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td class="err">RuntimeError: case doe_42: SCDM 建模未成功 (日志缺少成功标记)。日志:
+(空)</td></tr><tr class='fail'><td>doe_43</td><td>failed</td><td>10.00</td><td>1.50</td><td>否</td><td>0.00</td><td>13.25</td><td>106.03</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td class="err">RuntimeError: case doe_43: SCDM 建模未成功 (日志缺少成功标记)。日志:
+(空)</td></tr><tr class='fail'><td>doe_44</td><td>failed</td><td>10.00</td><td>1.50</td><td>是</td><td>5.00</td><td>26.51</td><td>106.03</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td class="err">RuntimeError: case doe_44: SCDM 建模未成功 (日志缺少成功标记)。日志:
+(空)</td></tr><tr class='fail'><td>doe_45</td><td>failed</td><td>2.00</td><td>0.50</td><td>是</td><td>0.40</td><td>2.94</td><td>11.78</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td class="err">RuntimeError: case doe_45: SCDM 建模未成功 (日志缺少成功标记)。日志:
+(空)</td></tr><tr class='fail'><td>doe_46</td><td>failed</td><td>10.00</td><td>2.00</td><td>是</td><td>2.00</td><td>39.27</td><td>471.24</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td class="err">RuntimeError: case doe_46: SCDM 建模未成功 (日志缺少成功标记)。日志:
+(空)</td></tr><tr class='fail'><td>doe_47</td><td>failed</td><td>4.00</td><td>0.50</td><td>否</td><td>0.00</td><td>2.45</td><td>24.54</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td class="err">RuntimeError: case doe_47: SCDM 建模未成功 (日志缺少成功标记)。日志:
+(空)</td></tr><tr class='fail'><td>doe_48</td><td>failed</td><td>6.00</td><td>1.00</td><td>是</td><td>3.00</td><td>13.74</td><td>82.46</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td class="err">RuntimeError: case doe_48: SCDM 建模未成功 (日志缺少成功标记)。日志:
+(空)</td></tr>
+</tbody>
+</table>
+
+<h2>压降分项</h2>
+<p class="note">
+前四列相加即总压降。<b>静液柱</b> ρgH 是塔内水柱的静压, 占绝对主导;
+<b>催化剂床</b>按 Ergun 式计算 (空隙率 0.45, 颗粒当量直径 3 mm), 与表观液速强相关,
+流速低时该项只有几十 Pa 属正常; <b>布气板</b>为局部阻力损失;
+<b>Fluent 空塔摩擦</b>取自进出液口总压的面积加权平均之差, 由于求解未开重力且几何中没有
+多孔介质区, 它只反映空塔沿程摩擦, 不含静液柱与床层阻力, 数值极小属正常。<br/>
+选泵扬程应以总压降为准; 若需单独评估床层阻力随流速的变化, 看催化剂床一列。
+</p>
+<table>
+<thead><tr><th>Case</th><th>静液柱 (Pa)</th><th>催化剂床 Ergun (Pa)</th>
+<th>布气板 (Pa)</th><th>Fluent 空塔摩擦 (Pa)</th><th>总压降 (Pa)</th><th>来源</th></tr></thead>
+<tbody>
+<tr><td>doe_01</td><td>19584.7</td><td>0.00</td><td>0.20</td><td>-</td><td><b>19584.9</b></td><td><span class="mock">仅经验式</span></td></tr><tr><td>doe_03</td><td>58754.1</td><td>0.00</td><td>0.20</td><td>-</td><td><b>58754.3</b></td><td><span class="mock">仅经验式</span></td></tr><tr><td>doe_04</td><td>78338.7</td><td>0.00</td><td>0.20</td><td>-</td><td><b>78338.9</b></td><td><span class="mock">仅经验式</span></td></tr><tr><td>doe_05</td><td>97923.4</td><td>0.00</td><td>0.20</td><td>-</td><td><b>97923.6</b></td><td><span class="mock">仅经验式</span></td></tr><tr><td>doe_06</td><td>39169.4</td><td>0.00</td><td>0.20</td><td>-</td><td><b>39169.6</b></td><td><span class="mock">仅经验式</span></td></tr><tr><td>doe_07</td><td>78338.7</td><td>0.00</td><td>0.20</td><td>-</td><td><b>78338.9</b></td><td><span class="mock">仅经验式</span></td></tr><tr><td>doe_08</td><td>58754.1</td><td>0.00</td><td>0.20</td><td>-</td><td><b>58754.3</b></td><td><span class="mock">仅经验式</span></td></tr>
+</tbody>
+</table>
+
+<h2>网格划分 (总单元数上限 20 万)</h2>
+<p class="note">尺寸由流体域体积反推: h = (C·V / N上限)^(1/3), C 为单位体积四面体数系数 (取 10);
+min = max/3 且保证进液口至少跨 4 个单元。</p>
+<table>
+<thead><tr><th>Case</th><th>流体域体积 (m3)</th><th>最大尺寸 (mm)</th><th>最小尺寸 (mm)</th>
+<th>预估单元数</th><th>实际单元数</th></tr></thead>
+<tbody>
+<tr><td>doe_01</td><td>0.404</td><td>27.2</td><td>9.1</td><td>199999</td><td>181581</td></tr><tr><td>doe_03</td><td>4.760</td><td>62.0</td><td>20.7</td><td>199999</td><td>180772</td></tr><tr><td>doe_04</td><td>14.254</td><td>89.3</td><td>29.8</td><td>199999</td><td>180049</td></tr><tr><td>doe_05</td><td>31.639</td><td>116.5</td><td>38.8</td><td>199999</td><td>179263</td></tr><tr><td>doe_06</td><td>0.796</td><td>34.1</td><td>11.4</td><td>199999</td><td>179561</td></tr><tr><td>doe_07</td><td>25.356</td><td>108.2</td><td>36.1</td><td>199999</td><td>179983</td></tr><tr><td>doe_08</td><td>6.857</td><td>70.0</td><td>23.3</td><td>199999</td><td>179206</td></tr>
+</tbody>
+</table>
+
+<h2>产物文件</h2>
+<table>
+<thead><tr><th>Case</th><th>几何</th><th>网格</th><th>RTD CSV</th><th>Fluent Case</th></tr></thead>
+<tbody>
+<tr><td>doe_01</td><td>reactor_doe_01.stp</td><td>mesh_doe_01.cas.h5</td><td>rtd_doe_01.csv</td><td>result_doe_01.cas.h5</td></tr><tr><td>doe_03</td><td>reactor_doe_03.stp</td><td>mesh_doe_03.cas.h5</td><td>rtd_doe_03.csv</td><td>result_doe_03.cas.h5</td></tr><tr><td>doe_04</td><td>reactor_doe_04.stp</td><td>mesh_doe_04.cas.h5</td><td>rtd_doe_04.csv</td><td>result_doe_04.cas.h5</td></tr><tr><td>doe_05</td><td>reactor_doe_05.stp</td><td>mesh_doe_05.cas.h5</td><td>rtd_doe_05.csv</td><td>result_doe_05.cas.h5</td></tr><tr><td>doe_06</td><td>reactor_doe_06.stp</td><td>mesh_doe_06.cas.h5</td><td>rtd_doe_06.csv</td><td>-</td></tr><tr><td>doe_07</td><td>reactor_doe_07.stp</td><td>mesh_doe_07.cas.h5</td><td>rtd_doe_07.csv</td><td>-</td></tr><tr><td>doe_08</td><td>reactor_doe_08.stp</td><td>mesh_doe_08.cas.h5</td><td>rtd_doe_08.csv</td><td>-</td></tr>
+</tbody>
+</table>
+
+<h2>计算方法与建模假设</h2>
+<div class="note">
+<p><b>流程</b>: SCDM 参数化建模 (IronPython) → PyPrimeMesh 四面体网格 →
+Fluent 稳态 Eulerian 双相 (water-liquid + air) + k-epsilon standard, 重力 -Y。</p>
+<p><b>网格尺寸</b>: 划分前先按流体域体积反算, 保证总单元数不超过 20 万。
+特征尺寸 h = (C·V / N上限)^(1/3), 其中 C 为单位体积内四面体数 (本模型实测约 9~10);
+最小尺寸取 h/3 并保证进液口至少跨 4 个单元。生成后实测单元数若超限会自动放粗重划。</p>
+<p><b>边界条件</b>: 进液口为水相速度进口, 进气口为气相速度进口 (Eulerian);
+出液口、出气口均为压力出口。速度写在各相上。进气口为塔底整面, 截面积按塔径计算。
+网格单位由几何文件判定, 毫米网格读入 Fluent 后缩放到米。</p>
+<p><b>压降构成</b>: 开重力后 Fluent 进出口压差已含静液柱与床层多孔阻力,
+该值直接作为总压降, 不再与经验式相加。经验分项仍列出供对照。</p>
+<p><b>催化剂床层</b>: 几何保持单体。Fluent 按 Y 把
+(H−床层高) 到 H 之间的单元分离为 catalyst zone, 只在该区加多孔
+(ε=0.45, Ergun 粘性/惯性阻力, dp=3 mm)。空塔不开多孔。
+N-CSTR 仍用经验关联式, 供模块3 使用。</p>
+<p><b>催化剂的作用不体现在本模块</b>: 本轮只给出流态与容积的变化, 而这两者在同一反应
+速率下对含催化剂工况其实是净不利的 (容积被骨架占去使 HRT 缩短, 其损失超过 N 提高带来的
+收益)。催化剂的真实价值在于提高反应速率常数 k, 需由模块2 从文献提取催化/非催化条件下的
+动力学参数, 再交模块3 合并计算才能体现。</p>
+<p><b>下游用途</b>: 交给模块3 CRN 求解的字段为 HRT (hrt_s / hrt_min)、等效釜数 (n_cstr)、
+停留时间分布方差 (rtd_variance_s2) 与逐 case 的 RTD 曲线 CSV; 有效水容积与持气率供物料
+衡算校核。全部字段见 data/database/cfd_batch_results.csv。</p>
+<p>标注 <span class="real">Fluent</span> 表示该工况由真实 Ansys 求解;
+<span class="mock">Mock</span> 表示回退到经验公式。</p>
+</div>
+</body>
+</html>

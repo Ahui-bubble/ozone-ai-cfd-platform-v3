@@ -95,8 +95,19 @@ def search_k_rag(
         names.append(str(p.get("name") or "").lower())
     names = [x for x in names if x]
 
+    skip_kw = ("光热", "储热", "白腐", "真菌", "photothermal", "white-rot")
     scored = []
     for _, row in df.iterrows():
+        blob = " ".join(str(row.get(c) or "") for c in
+                        ("title", "pollutant", "evidence", "rag_text")).lower()
+        if any(k.lower() in blob for k in skip_kw):
+            continue
+        try:
+            kr = float(row.get("k_ratio") or 0)
+        except (TypeError, ValueError):
+            kr = 0.0
+        if kr <= 0:
+            continue
         score = 0
         if str(row.get("catalyst_bin") or "") == catalyst_bin:
             score += 3
@@ -104,16 +115,10 @@ def search_k_rag(
             score += 3
         if str(row.get("bubble_bin") or "") == bubble_bin:
             score += 3
-        blob = " ".join(str(row.get(c) or "") for c in
-                        ("title", "pollutant", "evidence", "rag_text")).lower()
         if any(n and n in blob for n in names):
             score += 2
-        try:
-            if float(row.get("k_ratio") or 0) > 0:
-                score += 1
-        except (TypeError, ValueError):
-            pass
-        if score <= 0:
+        score += 1
+        if score <= 1:
             continue
         scored.append((score, row))
     scored.sort(key=lambda x: x[0], reverse=True)

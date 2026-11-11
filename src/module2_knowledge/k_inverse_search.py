@@ -23,7 +23,9 @@ if _SRC_DIR not in sys.path:
     sys.path.insert(0, _SRC_DIR)
 
 from common.paths import KINETICS_FILLED_CSV, get_logger
-from module3_ml.crn_ode_solver import solve_n_cstr
+from module3_ml.crn_ode_solver import (
+    invert_k_tanks_in_series, tanks_in_series_removal,
+)
 
 logger = get_logger("k_inverse")
 
@@ -61,52 +63,31 @@ def invert_required_k(
     alpha_k2: float = ALPHA_K2,
     k_scale: float = 1.0,
 ) -> Dict:
-    """二分 k1_base, 使 CRN 去除率接近目标值。k2 = alpha * k1。"""
+    """按公示公式 R=1-(1+k1·HRT/N)^(-N) 反推所需 k1。单位 1/min、min。"""
     target = min(max(float(target_removal), 0.05), TARGET_MAX)
-    cod = max(float(initial_cod), 1e-6)
     alpha = max(float(alpha_k2), 1e-6)
     scale = max(float(k_scale), 1e-6)
-
-    def removal_at(k1: float) -> float:
-        sol = solve_n_cstr(
-            hrt_min=float(hrt_min), k1=float(k1), k2=float(k1) * alpha,
-            initial_cod=cod, n_cstr=float(n_cstr), k_scale=scale)
-        return float(sol["final_cod_removal_rate"])
-
-    r_lo = removal_at(K1_LO)
-    r_hi = removal_at(K1_HI)
-    if r_hi < target - 1e-4:
-        return {
-            "k1_required": K1_HI,
-            "k2_required": K1_HI * alpha,
-            "k1_eff_required": K1_HI * scale,
-            "k2_eff_required": K1_HI * alpha * scale,
-            "achieved_removal": r_hi,
-            "target_removal": target,
-            "reachable": False,
-            "alpha_k2": alpha,
-        }
-    if r_lo >= target:
-        k1 = K1_LO
-    else:
-        lo, hi = K1_LO, K1_HI
-        for _ in range(N_BISECT):
-            mid = math.sqrt(lo * hi)
-            if removal_at(mid) >= target:
-                hi = mid
-            else:
-                lo = mid
-        k1 = hi
-    achieved = removal_at(k1)
+    k_eff = invert_k_tanks_in_series(hrt_min, n_cstr, target)
+    k1 = k_eff / scale
+    achieved = tanks_in_series_removal(k_eff, hrt_min, n_cstr)
+    reachable = k1 <= K1_HI + 1e-9 and achieved + 1e-4 >= target
+    if k1 > K1_HI:
+        k1 = K1_HI
+        k_eff = k1 * scale
+        achieved = tanks_in_series_removal(k_eff, hrt_min, n_cstr)
+        reachable = achieved + 1e-4 >= target
     return {
         "k1_required": float(k1),
         "k2_required": float(k1 * alpha),
-        "k1_eff_required": float(k1 * scale),
-        "k2_eff_required": float(k1 * alpha * scale),
+        "k1_eff_required": float(k_eff),
+        "k2_eff_required": float(k_eff * alpha),
         "achieved_removal": float(achieved),
         "target_removal": target,
-        "reachable": True,
+        "reachable": bool(reachable),
         "alpha_k2": alpha,
+        "formula": "R = 1 - (1 + k1·HRT/N)^(-N)",
+        "k_unit": "1/min",
+        "hrt_unit": "min",
     }
 
 
@@ -137,42 +118,75 @@ def match_catalog(
     industry_id: Optional[str] = None,
     pollutant_ens: Optional[Sequence[str]] = None,
     top_n: int = 8,
+    catalog_ens: Optional[Sequence[str]] = None,
 ) -> Tuple[Dict, List[Dict]]:
+    """先限本次设计污染物, 再限同行业, 再按 |k-所需k| 最小选取。"""
     df = load_kinetics()
     ens = [str(x) for x in (pollutant_ens or []) if x]
-    hit = df[df["pollutant"].astype(str).isin(ens)] if ens else df.iloc[0:0]
-    if industry_id and not hit.empty:
-        same = hit[hit["industry_id"].astype(str) == str(industry_id)]
-        if not same.empty:
-            hit = same
+    allowed = [str(x) for x in (catalog_ens or ens) if x]
+    k1_req = float(k1_required)
+    iid = str(industry_id or "")
+
+    pool = df.iloc[0:0]
+    if ens:
+        pool = df[df["pollutant"].astype(str).isin(ens)]
+        if iid:
+            same = pool[pool["industry_id"].astype(str) == iid]
+            if not same.empty:
+                pool = same
+    if pool.empty and iid:
+        cat = set(allowed) if allowed else set(ens)
+        if cat:
+            pool = df[(df["industry_id"].astype(str) == iid)
+                      & (df["pollutant"].astype(str).isin(cat))]
+        else:
+            pool = df[df["industry_id"].astype(str) == iid]
 
     selected = {
-        "found": bool(len(hit)),
-        "k1": float(hit["k1"].mean()) if len(hit) else None,
-        "k2": float(hit["k2"].mean()) if len(hit) else None,
-        "n": int(len(hit)),
-        "pollutants": sorted({str(x) for x in hit["pollutant"]}) if len(hit) else [],
+        "found": False, "k1": None, "k2": None, "n": 0,
+        "pollutants": [], "pollutant": "",
+        "sufficient": False, "k_ratio": None, "needed_scale": None,
     }
-    if selected["k1"] is not None:
-        selected["sufficient"] = selected["k1"] + 1e-12 >= float(k1_required)
-        selected["k_ratio"] = float(selected["k1"] / max(k1_required, 1e-9))
-        selected["needed_scale"] = float(k1_required / max(selected["k1"], 1e-9))
-    else:
-        selected["sufficient"] = False
-        selected["k_ratio"] = None
-        selected["needed_scale"] = None
+    if len(pool):
+        tmp = pool.copy()
+        tmp["_err"] = (tmp["k1"] - k1_req).abs()
+        best = tmp.sort_values(["_err"]).iloc[0]
+        k1s = float(best["k1"])
+        selected = {
+            "found": True,
+            "k1": k1s,
+            "k2": float(best["k2"]),
+            "n": 1,
+            "pollutant": str(best["pollutant"]),
+            "pollutants": [str(best["pollutant"])],
+            "industry_id": str(best.get("industry_id") or ""),
+            "industry_zh": str(best.get("industry_zh") or ""),
+            "sufficient": k1s + 1e-12 >= k1_req,
+            "k_ratio": float(k1s / max(k1_req, 1e-9)),
+            "needed_scale": float(k1_req / max(k1s, 1e-9)),
+        }
+
+    scope = df
+    if allowed:
+        scope = df[df["pollutant"].astype(str).isin(set(ens) | set(allowed))]
+        if iid:
+            scoped = scope[scope["industry_id"].astype(str) == iid]
+            if not scoped.empty:
+                scope = scoped
+    elif ens:
+        scope = df[df["pollutant"].astype(str).isin(ens)]
 
     matches = [
-        _row_to_match(r, float(k1_required), industry_id, ens)
-        for _, r in df.iterrows()
+        _row_to_match(r, k1_req, industry_id, ens)
+        for _, r in scope.iterrows()
     ]
+    sel_name = selected.get("pollutant") or ""
     matches.sort(key=lambda m: (
+        0 if m["pollutant"] == sel_name else 1,
         0 if m["same_pollutant"] else 1,
         0 if m["same_industry"] else 1,
-        0 if m["covers"] else 1,
         m["rel_err"],
     ))
-    # 去重: 同一污染物只留一条 (优先本行业)
     seen = set()
     uniq: List[Dict] = []
     for m in matches:
@@ -192,11 +206,13 @@ def inverse_search_k(
     industry_id: str,
     pollutants: List[Dict],
     k_scale: float = 1.0,
+    hydro: Optional[Dict] = None,
+    catalog_ens: Optional[Sequence[str]] = None,
 ) -> Dict:
-    """流量 + 目标去除率 -> 所需 k, 并匹配母体表。"""
-    from module1_cfd.cfd_ml import recommend_hydraulics
-
-    hydro = recommend_hydraulics(float(flow_tpd))
+    """流量 + 目标去除率 -> 所需 k, 并匹配母体表。优先使用同一套推荐水力。"""
+    if hydro is None:
+        from module1_cfd.cfd_ml import recommend_hydraulics
+        hydro = recommend_hydraulics(float(flow_tpd))
     ens = [str(p.get("en") or "") for p in pollutants if p.get("en")]
     df = load_kinetics()
     hit = df[df["pollutant"].astype(str).isin(ens)] if ens else df.iloc[0:0]
@@ -215,19 +231,14 @@ def inverse_search_k(
         k_scale=float(k_scale),
     )
     selected, matches = match_catalog(
-        inv["k1_required"], industry_id=industry_id, pollutant_ens=ens)
+        inv["k1_required"], industry_id=industry_id, pollutant_ens=ens,
+        catalog_ens=catalog_ens if catalog_ens is not None else ens)
 
     selected_removal = None
-    if selected.get("k1"):
-        sol = solve_n_cstr(
-            hrt_min=float(hydro["hrt_min"]),
-            k1=float(selected["k1"]),
-            k2=float(selected["k2"]),
-            initial_cod=max(float(initial_cod), 1e-6),
-            n_cstr=float(hydro["n_cstr"]),
-            k_scale=float(k_scale),
-        )
-        selected_removal = float(sol["final_cod_removal_rate"])
+    if selected.get("k1") is not None:
+        k_eff = float(selected["k1"]) * float(k_scale)
+        selected_removal = tanks_in_series_removal(
+            k_eff, float(hydro["hrt_min"]), float(hydro["n_cstr"]))
     selected["achieved_removal"] = selected_removal
 
     note = _build_note(inv, selected)
@@ -251,9 +262,10 @@ def _build_note(inv: Dict, selected: Dict) -> str:
     if not selected.get("found"):
         return (f"达到 {tgt:.0f}% 去除率约需 k1={inv['k1_required']:.4f} 1/min, "
                 f"母体表中未找到所选污染物。")
+    name = selected.get("pollutant") or "所选污染物"
     if selected.get("sufficient"):
-        return (f"所选污染物表中 k1={selected['k1']:.4f} 1/min, "
+        return (f"{name} 表中 k1={selected['k1']:.4f} 1/min, "
                 f"已覆盖目标所需 {inv['k1_required']:.4f} 1/min。")
     return (f"达到 {tgt:.0f}% 约需 k1={inv['k1_required']:.4f} 1/min, "
-            f"所选污染物均值 {selected['k1']:.4f} 1/min, "
+            f"{name} 为 {selected['k1']:.4f} 1/min, "
             f"缺口约 {selected['needed_scale']:.2f} 倍。")

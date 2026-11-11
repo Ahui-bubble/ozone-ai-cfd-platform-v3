@@ -37,12 +37,13 @@ from common.paths import XGB_SURROGATE_MODEL, ensure_project_dirs, get_logger
 from module1_cfd.cfd_ml import metrics_table, recommend_reactor
 from module2_knowledge.k_factor_rag import search_k_rag
 from module2_knowledge.k_inverse_search import inverse_search_k
-from module3_ml.crn_ode_solver import solve_n_cstr
+from module3_ml.crn_ode_solver import TIS_FORMULA, solve_n_cstr, tanks_in_series_removal
 from module3_ml.k_enhancement import (
     BUBBLE_OPTIONS, CATALYST_OPTIONS, PACKING_OPTIONS, enhance_k, mean_base_k,
 )
 from module4_ui.water_quality import (
-    POLLUTANT_ZH, SOURCE_LABEL, UI_INDUSTRIES, names_for, resolve_pollutants,
+    POLLUTANT_ZH, SOURCE_LABEL, UI_INDUSTRIES, industry_catalog, names_for,
+    resolve_pollutants,
 )
 
 logger = get_logger("module4_ui")
@@ -56,7 +57,9 @@ st.set_page_config(
 # =====================================================================
 # 需求2: 固定 LLM Prompt 模板 (原文保留, 不可精简)
 # =====================================================================
-LLM_PROMPT_TEMPLATE = """你是一位资深的环境工程与物理化学专家。请根据以下用户提供的水质工况，以及检索到的知识库(RAG)信息，生成一份专业的《催化臭氧氧化反应器设计与经济性评估报告》。
+CALC_VERSION = "econ-v2-20261110"
+
+LLM_PROMPT_TEMPLATE = """你是一位资深的环境工程与物理化学专家。请根据以下用户提供的水质工况，以及检索到的知识库(RAG)信息，生成一份专业的《催化臭氧氧化反应器设计与运行成本估算报告》。
 
 【用户输入工况】
 - 行业领域：{industry}
@@ -87,21 +90,39 @@ LLM_PROMPT_TEMPLATE = """你是一位资深的环境工程与物理化学专家�
 【知识库检索参考信息 (RAG Context)】
 {rag_context}
 
-【经济性分析基准单价 (必须基于此参数进行吨水成本估算)】
-1. 电费基准：0.7 元/kWh (主要用于计算水泵、气液混合泵、臭氧发生器及冷却系统能耗)。
+【锁定数字（必须原样写入，禁止改写、重算或四舍五入成另一套数）】
+- 计算器版本：{calc_version}
+- 日水量：{flow_tpd_txt} t/d = {flow_m3h_txt} m³/h（禁止把小时流量当作日水量）
+- 设计 COD：{total_cod} mg/L；日 COD 负荷：{daily_cod_load_txt} kg/d
+- 几何容积（合计）：{rec_vol} m³；设计 HRT：{rec_hrt} min（定义：几何容积/小时流量×60）；N={rec_N}
+- CFD-ML+CRN 预估 COD 去除率：{crn_removal_pct}%（用于臭氧用量，不是用户目标）
+- 串联釜公式预估去除率：{formula_removal_pct}%（公式 {tis_formula}，k1_eff={k1_eff} 1/min，HRT={rec_hrt} min，N={rec_N}）
+- 用户目标去除率：{target_removal_pct}%
+- 臭氧分子量：48（不是氧气 32）
+- 臭氧用量：{o3_kg_d} kg/d = 日水量×设计COD×预估去除率×1.5/1000
+- 气量按全部并列塔合计：{qg_total} m³/h
+- 催化剂装填：{catalyst_ton} t（堆积密度 1.20 t/m³）
+- 运行成本分项（元/m³）：电费 {elec_cost}，氧源 {lox_cost}，催化剂折旧 {catalyst_cost}，合计 {total_cost}
+- 估算设备投资：{capex} 万元；按假设处理收费 15 元/m³ 的静态回收期：{payback}
+- 用户已选强化：{catalyst_label} / {packing_label} / {bubble_label}，倍率已计入 k_eff。禁止再叠加未选用的催化剂或 pH，禁止把 {crn_removal_pct}% 改写成约 90%。禁止引用用户未输入的模块3优化结果。
+- 知识库(RAG)仅作背景，不得覆盖用户已选条件。
+
+【经济性分析基准单价】
+1. 电费基准：0.7 元/kWh (水泵、气液混合泵、臭氧发生器及冷却)。
 2. 氧源基准 (液氧)：1.0 元/kg。
-3. 催化剂基准：单价 80,000 元/吨，设计使用寿命 3 年 (每年按 330 天运行计算折旧分摊)。
+3. 催化剂基准：80,000 元/吨，寿命 3 年，每年 330 天。
 
 【报告输出要求】
-请严格按照以下结构输出报告，语气需严谨专业，计算过程需合理且符合工程逻辑：
-1. **水质特性与降解难点**。
-2. **反应器与操作条件设计** (包含臭氧投加量预估、HRT、催化剂床层设计)。
-3. **预期降解效能** (结合RAG上下文给出预估去除率)。
-4. **经济性与吨水成本计算明细**：
-   - 电费耗算 (元/m³)
-   - 氧源消耗算 (元/m³)
+请严格按照以下结构输出报告，语气需严谨专业：
+1. **水质特性与降解难点**（污染物占比以本页明细为准，酚类合计若为 100% 不得写成 83.2%）。
+2. **反应器与操作条件设计** (臭氧投加量必须用锁定的 {o3_kg_d} kg/d、HRT 必须用 {rec_hrt} min)。
+3. **预期降解效能** (写明 CFD-ML+CRN 为 {crn_removal_pct}%，串联釜公式为 {formula_removal_pct}%，未达标则明确未达标)。
+4. **运行成本与投资估算明细**：
+   - 电费估算 (元/m³)
+   - 氧源消耗估算 (元/m³)
    - 催化剂折旧分摊 (元/m³)
    - 综合吨水运行成本 (元/m³)
+   - 设备投资与静态回收期（用锁定数字）
 不要在报告中写编制单位、落款机构或日期。
 不要写 k 值来源（文献或类比），不要写是否覆盖。
 公式一律用纯文本，下标直接连写（如 Vb、ρb、k1），上标用 ² ³，禁止 HTML 标签（如 sub、sup）。
@@ -127,9 +148,8 @@ def mock_rag_search(industry: str, pollutants: List[Dict], total_cod: float) -> 
     """
     knowledge = {
         "煤化工": [
-            "煤化工废水含酚类与杂环氮化物, 芳环稳定, 单纯臭氧化去除率通常低于 40%;",
-            "Mn-Ce/Al2O3 负载型催化剂可将苯酚一级速率常数由 0.03 提升至 0.09 1/min;",
-            "推荐 pH 8~9 弱碱性条件促进羟基自由基链式反应。",
+            "煤化工废水含酚类与杂环氮化物, 芳环稳定, 单纯臭氧化去除率通常低于 40%（行业背景, 不得覆盖用户已选催化剂）。",
+            "文献中 Mn-Ce/Al2O3 等催化剂可提高表观 k, 仅当用户选用该催化剂时才可作为设计依据。",
         ],
         "电镀与金属表面处理": [
             "电镀废水含氰、络合剂与添加剂, 需先破络再氧化;",
@@ -189,7 +209,7 @@ def mock_rag_search(industry: str, pollutants: List[Dict], total_cod: float) -> 
     }
     lines = knowledge.get(industry, ["暂无该行业专属文献, 按通用催化臭氧氧化经验处理。"])
     pollutant_names = ", ".join(p["name"] for p in pollutants)
-    header = (f"[检索命中 {len(lines)} 条] 行业={industry}, "
+    header = (f"[行业背景 {len(lines)} 条, 不得覆盖用户已选强化条件] 行业={industry}, "
               f"目标污染物={pollutant_names}, 等效 COD={total_cod:.1f} mg/L")
     return header + "\n" + "\n".join(f"- {line}" for line in lines)
 
@@ -201,7 +221,8 @@ def mock_llm_call(prompt: str, context: Dict) -> str:
     经济核算完全按 Prompt 模板中的强制基准 (0.7 元/kWh、1.0 元/kg 液氧、
     8 万元/吨催化剂 3 年寿命) 用确定性公式算出, 数字可复核。
     """
-    econ = estimate_economics(context["flow_rate"], context["total_cod"])
+    econ = context.get("econ") or estimate_economics(
+        context["flow_rate"], context["total_cod"])
     details = "\n".join(
         f"| {p['name']} | {p['concentration']:.1f} | {p['thod']:.2f} | "
         f"{p['concentration'] * p['thod']:.1f} |" for p in context["pollutants"])
@@ -251,25 +272,28 @@ def mock_llm_call(prompt: str, context: Dict) -> str:
 """
 
 
-DESIGN_REMOVAL = 0.65       # 设计 COD 去除率, 用于反推臭氧需求
-O3_TO_COD_RATIO = 1.5       # O3 : 去除的 COD 质量比
-O3_ENERGY = 10.0            # kWh/kg O3, 液氧源中型臭氧发生器常见值
+DESIGN_REMOVAL = 0.65       # 仅当无模型预估时的回退去除率
+O3_TO_COD_RATIO = 1.5       # g O3 / g 被去除 COD
+O3_ENERGY = 10.0            # kWh/kg O3
 O3_YIELD_FROM_LOX = 0.10    # 臭氧发生器出口臭氧质量分数
-PUMP_ENERGY_PER_M3 = 0.15   # kWh/m³, 水泵 + 气液混合泵
+O3_MW = 48.0                # 臭氧分子量, 不是氧气 32
+PUMP_ENERGY_PER_M3 = 0.15   # kWh/m³, 仅按液体流量计水泵+混合, 不用空气质量套水头
+CATALYST_BULK_T_M3 = 1.20   # t/m³, ρ=1200 kg/m³
+REACTOR_CAPEX_PER_M3 = 12000.0
+O3_CAPEX_PER_KG_D = 12000.0
+TARIFF_YUAN_PER_M3 = 15.0
 
 
 def estimate_economics(flow_rate_tpd: float, total_cod: float,
                        design_removal: float = DESIGN_REMOVAL,
                        hrt_min: float = 40.0,
                        volume_m3: Optional[float] = None,
-                       bed_frac: float = 0.30) -> Dict:
-    """
-    按 Prompt 强制基准做确定性经济核算。
-
-    臭氧需求按**被去除的** COD 计 (ΔCOD × O3:COD 比), 而非全部进水 COD;
-    后者会把未参与反应的那部分负荷也算进臭氧账里, 使吨水成本虚高一倍以上。
-    """
-    flow_m3d = max(flow_rate_tpd, 1e-6)
+                       bed_frac: float = 0.30,
+                       n_units: int = 1,
+                       qg_unit_m3h: float = 0.0) -> Dict:
+    """确定性运行成本与投资估算。臭氧按模型预估去除率, 日水量= t/d。"""
+    flow_m3d = max(float(flow_rate_tpd), 1e-6)
+    flow_m3h = flow_m3d / 24.0
     removed_cod = total_cod * design_removal
     o3_kg_per_day = removed_cod * flow_m3d * O3_TO_COD_RATIO / 1000.0
 
@@ -279,27 +303,47 @@ def estimate_economics(flow_rate_tpd: float, total_cod: float,
     lox_kg_per_m3 = o3_kg_per_day / O3_YIELD_FROM_LOX / flow_m3d
     lox_cost = lox_kg_per_m3 * LOX_PRICE
 
-    # 容积优先用 CFD-ML 推荐几何; 否则按 HRT 反算
     if volume_m3 is None:
         volume_m3 = flow_m3d / 1440.0 * hrt_min
     bed = min(max(float(bed_frac), 0.0), 0.8)
-    catalyst_ton = volume_m3 * bed * 1.1
+    catalyst_ton = float(volume_m3) * bed * CATALYST_BULK_T_M3
     annual_depreciation = catalyst_ton * CATALYST_PRICE / CATALYST_LIFE_YEARS
     catalyst_cost = annual_depreciation / (OPERATING_DAYS_PER_YEAR * flow_m3d)
+    opex = elec_cost + lox_cost + catalyst_cost
+
+    qg_total = max(int(n_units), 1) * max(float(qg_unit_m3h), 0.0)
+    capex = (float(volume_m3) * REACTOR_CAPEX_PER_M3
+             + o3_kg_per_day * O3_CAPEX_PER_KG_D)
+    annual_opex = opex * OPERATING_DAYS_PER_YEAR * flow_m3d
+    annual_rev = TARIFF_YUAN_PER_M3 * OPERATING_DAYS_PER_YEAR * flow_m3d
+    net = annual_rev - annual_opex
+    payback = (capex / net) if net > 1e-6 else None
 
     return {
         "design_removal": design_removal,
         "removed_cod": removed_cod,
         "o3_kg_per_day": o3_kg_per_day,
+        "o3_to_cod": O3_TO_COD_RATIO,
+        "o3_mw": O3_MW,
         "kwh_per_m3": kwh_per_m3,
         "elec_cost": elec_cost,
         "lox_kg_per_m3": lox_kg_per_m3,
         "lox_cost": lox_cost,
         "hrt_min": hrt_min,
         "volume_m3": volume_m3,
+        "flow_m3d": flow_m3d,
+        "flow_m3h": flow_m3h,
         "catalyst_ton": catalyst_ton,
+        "catalyst_density": CATALYST_BULK_T_M3,
         "catalyst_cost": catalyst_cost,
-        "total_cost": elec_cost + lox_cost + catalyst_cost,
+        "total_cost": opex,
+        "n_units": int(n_units),
+        "qg_total_m3h": qg_total,
+        "capex_yuan": capex,
+        "capex_wan": capex / 10000.0,
+        "payback_years": payback,
+        "tariff": TARIFF_YUAN_PER_M3,
+        "calc_version": CALC_VERSION,
     }
 
 
@@ -347,12 +391,18 @@ def cached_recommend(flow_tpd: float, k1: float, k2: float, cod: float,
 @st.cache_data(show_spinner=False)
 def cached_inverse_k(flow_tpd: float, cod: float, target_removal: float,
                      industry_id: str, ens: Tuple[str, ...],
-                     k_scale: float) -> Optional[Dict]:
+                     k_scale: float, hrt_min: float, n_cstr: float) -> Optional[Dict]:
     try:
+        hydro = {
+            "hrt_min": float(hrt_min),
+            "n_cstr": float(n_cstr),
+            "flow_tpd": float(flow_tpd),
+        }
         return inverse_search_k(
             flow_tpd=flow_tpd, initial_cod=cod,
             target_removal=target_removal, industry_id=industry_id,
-            pollutants=[{"en": e} for e in ens], k_scale=k_scale)
+            pollutants=[{"en": e} for e in ens], k_scale=k_scale,
+            hydro=hydro, catalog_ens=ens)
     except Exception as e:
         logger.warning("k 反向搜索失败: %s", e)
         return None
@@ -584,7 +634,7 @@ def markdown_to_docx_bytes(md: str) -> bytes:
 
 def call_llm(prompt: str, context: Dict) -> str:
     """优先调用 DeepSeek 生成报告; 无 Key 或失败则回退 mock_llm_call。"""
-    resp = chat([{"role": "user", "content": prompt}], temperature=0.4)
+    resp = chat([{"role": "user", "content": prompt}], temperature=0.1)
     if resp.ok and resp.content.strip():
         logger.info("报告由 %s/%s 生成", resp.backend, resp.model)
         return resp.content
@@ -595,6 +645,30 @@ def call_llm(prompt: str, context: Dict) -> str:
 # =====================================================================
 # 页面
 # =====================================================================
+def build_locked_appendix(econ: Dict, rec: Optional[Dict], kinfo: Dict,
+                          target_pct: float, formula_pct: float,
+                          crn_pct: float) -> str:
+    pb = econ.get("payback_years")
+    pb_txt = f"{pb:.1f} 年" if pb else "按假设收费无法回收"
+    return f"""
+## 附录 锁定核算（计算器 {econ.get('calc_version', CALC_VERSION)}）
+
+日水量 {econ['flow_m3d']:.0f} t/d = {econ['flow_m3h']:.2f} m³/h。臭氧分子量 {O3_MW:.0f}。
+臭氧用量按 CFD-ML+CRN 预估去除率 {crn_pct:.1f}% 与 1.5 g O3/g COD：{econ['o3_kg_per_day']:.1f} kg/d。
+串联釜公式 {TIS_FORMULA} 预估去除率 {formula_pct:.1f}%（k 单位 1/min，HRT 单位 min）。
+用户目标 {target_pct:.0f}%。已计入强化：{kinfo.get('catalyst_label','')} / {kinfo.get('packing_label','')} / {kinfo.get('bubble_label','')}，不得再叠加未选用条件。
+
+| 成本项 | 计算依据 | 吨水成本 (元/m³) |
+| --- | --- | --- |
+| 电费 | {econ['kwh_per_m3']:.3f} kWh/m³ × 0.7 元/kWh | {econ['elec_cost']:.3f} |
+| 氧源 (液氧) | {econ['lox_kg_per_m3']:.3f} kg/m³ × 1.0 元/kg | {econ['lox_cost']:.3f} |
+| 催化剂折旧 | {econ['catalyst_ton']:.2f} t，ρ=1.20 t/m³，3 年/330 天 | {econ['catalyst_cost']:.3f} |
+| **运行成本合计** | | **{econ['total_cost']:.3f}** |
+| 估算设备投资 | 反应器 {REACTOR_CAPEX_PER_M3/10000:.1f} 万元/m³ + 臭氧发生 {O3_CAPEX_PER_KG_D/10000:.1f} 万元/(kg/d) | {econ['capex_wan']:.1f} 万元 |
+| 静态回收期 | 假设处理收费 {TARIFF_YUAN_PER_M3:.0f} 元/m³ | {pb_txt} |
+"""
+
+
 st.markdown(
     """
 <style>
@@ -607,6 +681,8 @@ st.markdown(
 }
 .lab-credit .org { font-weight: 600; color: #1a1a1a; }
 .lab-credit a { color: #1d4ed8; text-decoration: none; }
+[data-testid="stElementToolbar"] { display: none; }
+.block-container { padding-bottom: 3.5rem; }
 </style>
 """,
     unsafe_allow_html=True,
@@ -615,7 +691,7 @@ st.markdown(
 col_title, col_credit = st.columns([2.1, 1.15])
 with col_title:
     st.title("臭氧氧化自动化设计平台")
-    st.markdown("按流量反搜结构、查表匹配k值、核算去除率并生成报告")
+    st.markdown("按流量反推结构、查表匹配k值、核算去除率并生成报告")
 with col_credit:
     st.markdown(
         """
@@ -642,39 +718,47 @@ with st.sidebar:
 
     target_cod = st.number_input(
         "COD 浓度 (mg/L)", min_value=0.0, max_value=100000.0,
-        value=0.0, step=10.0, key="target_cod_v2",
-        help="进水 COD。未填污染物明细时, 按该行业最典型 5 种分摊。")
-    st.caption("未测请填0mg/L，系统将根据特征污染物进行设计")
+        value=500.0, step=10.0, key="target_cod_v3")
+    st.caption("进水 COD。未填明细时按该行业最典型 5 种分摊；填 0 表示未测，仍按典型 5 种设计。示例默认 500 mg/L。")
 
     pollutant_count = st.number_input(
         "特征污染物种类数 N", min_value=0, max_value=25, value=0, step=1,
-        key="pollutant_count",
-        help="0 表示不填明细, 由系统按典型污染物补全")
+        key="pollutant_count")
+    st.caption("0 表示不填明细，由系统按典型污染物补全。")
 
     st.divider()
     st.subheader("污染物明细")
 
     user_rows: List[Dict] = []
+    name_options = ["（未选）"] + list(available_names)
+    detail_empty = False
     for i in range(int(pollutant_count)):
         name = st.selectbox(
-            f"污染物 {i + 1}", available_names,
-            key=f"pollutant_name_{industry}_{i}")
+            f"污染物 {i + 1}", name_options, index=0,
+            key=f"pollutant_name_{industry}_{i}_v2")
         concentration = st.number_input(
             f"浓度 {i + 1} (mg/L)", min_value=0.0, max_value=100000.0,
-            value=0.0, step=10.0, key=f"pollutant_conc_{industry}_{i}")
+            value=0.0, step=10.0, key=f"pollutant_conc_{industry}_{i}_v2")
+        conc_v = float(concentration or 0.0)
+        if name == "（未选）" or conc_v <= 0:
+            detail_empty = True
         user_rows.append({
-            "name": name,
-            "concentration": float(concentration),
+            "name": name if name != "（未选）" else "",
+            "concentration": conc_v,
         })
+    if int(pollutant_count) > 0 and detail_empty:
+        st.warning("已展开明细但未填浓度，将回退到该行业典型 5 种污染物分摊。")
 
     st.divider()
     flow_rate = st.number_input(
         "处理水量 (t/day)", min_value=0.0, max_value=200000.0,
-        value=0.0, step=50.0, key="flow_rate")
+        value=2000.0, step=50.0, key="flow_rate_v2")
+    if float(flow_rate) <= 0:
+        st.error("处理水量不能为 0。")
     target_removal_pct = st.number_input(
         "目标 COD 去除率 (%)", min_value=10.0, max_value=99.0,
-        value=90.0, step=1.0, key="target_removal_pct",
-        help="用于反推达到该去除率所需的表观 k, 再与母体表匹配。")
+        value=90.0, step=1.0, key="target_removal_pct")
+    st.caption("用于按串联釜公式反推达到该去除率所需的表观 k（1/min），再与母体表匹配。")
 
     st.divider()
     st.subheader("强化技术条件")
@@ -716,93 +800,153 @@ if fill_note:
     elif fill_mode in ("overflow", "shortfall", "empty"):
         st.warning(fill_note)
 col1, col2, col3, col4 = st.columns(4)
-col1.metric("设计 COD", f"{total_cod:.1f} mg/L",
-            help="用户填写的 COD; 明细超出时以明细为准")
-col2.metric("处理水量", f"{flow_rate:.0f} t/day", f"{flow_m3h:.1f} m³/h")
+col1.metric("设计 COD", f"{total_cod:.1f} mg/L")
+col2.metric("处理水量", f"{flow_rate:.0f} t/d")
 col3.metric("日 COD 负荷", f"{daily_cod_load:.1f} kg/d")
-col4.metric("污染物种类", f"{len(pollutants)} 种", industry)
-_kinfo_view = enhance_k(*mean_base_k(pollutants), catalyst_bin, packing_bin, bubble_bin)
+col4.metric("污染物种类", f"{len(pollutants)} 种")
 st.caption(
-    f"当前技术倍率: {_kinfo_view['formula']}；"
-    f"k1 {_kinfo_view['k1_base']:.4f} → {_kinfo_view['k1_eff']:.4f} 1/min"
+    f"小时流量 = 日水量/24 = {flow_m3h:.2f} m³/h。"
+    f"设计 COD：填写值优先；明细折算超过填写值时以明细为准；"
+    f"COD=0（未测）时按该行业最典型 5 种污染物设计。"
+    f"当前行业：{industry}。"
 )
+_kinfo_view = enhance_k(*mean_base_k(pollutants), catalyst_bin, packing_bin, bubble_bin)
 
+inputs_ok = float(flow_rate) > 0 and total_cod > 0
+_ens = tuple(str(p.get("en") or "") for p in pollutants if p.get("en"))
+_iid = UI_INDUSTRIES.get(industry, "")
 _rec_view = None
-if float(flow_rate) > 0 and total_cod > 0:
+_inv_view = None
+_econ_view = None
+
+if inputs_ok:
     with st.spinner("CFD-ML 反向搜索最优结构..."):
         _rec_view = cached_recommend(
             float(flow_rate), float(_kinfo_view["k1_base"]),
             float(_kinfo_view["k2_base"]), float(total_cod),
             float(_kinfo_view["k_scale"]))
 if _rec_view:
+    crn_pct = float(_rec_view["cod_removal"]) * 100.0
+    formula_pct = float(_rec_view.get("formula_removal") or 0.0) * 100.0
+    target_frac = float(target_removal_pct) / 100.0
+    best_grid = float(_rec_view.get("best_removal_in_grid") or _rec_view["cod_removal"])
+    missed = crn_pct + 1e-6 < float(target_removal_pct)
+    if missed:
+        st.error(
+            f"未达目标去除率：用户目标 {target_removal_pct:.0f}%，"
+            f"CFD-ML+化学反应网络(CRN)预估 {crn_pct:.1f}%。"
+            f"当前不是达标设计，仅为网格内可行解。"
+        )
     st.subheader("CFD-ML 推荐反应器")
     n_u = int(_rec_view["n_units"])
-    unit_note = f"并列 {n_u} 座" if n_u > 1 else "单座"
     r1, r2, r3, r4 = st.columns(4)
-    r1.metric("塔高 / 直径", f"{_rec_view['H_m']:.2f} / {_rec_view['D_m']:.2f} m", unit_note)
-    r2.metric("床层", f"{_rec_view['bed_frac']*100:.0f}%",
-              f"{_rec_view['bed_h_m']:.2f} m")
-    r3.metric("HRT / N", f"{_rec_view['hrt_min']:.0f} min",
-              f"N={_rec_view['n_cstr']:.2f}")
-    r4.metric("预估 COD 去除率", f"{_rec_view['cod_removal']*100:.1f}%",
-              f"压降 {_rec_view['dp_kpa']:.0f} kPa")
+    r1.metric("塔高 / 直径", f"{_rec_view['H_m']:.2f} / {_rec_view['D_m']:.2f} m")
+    r2.metric("床层", f"{_rec_view['bed_frac']*100:.0f}%")
+    r3.metric("设计 HRT", f"{_rec_view['hrt_min']:.1f} min")
+    r4.metric("CRN 预估去除率", f"{crn_pct:.1f}%")
     st.caption(
-        f"气液比 {_rec_view['glr']:.1f}, 单座液量 {_rec_view['Ql_m3h']:.2f} m³/h, "
-        f"几何容积合计 {_rec_view['total_geom_vol_m3']:.1f} m³。"
-        f"在去除率不低于网格最优 97% 的方案中取容积最小者。"
+        f"{'并列 '+str(n_u)+' 座' if n_u > 1 else '单座'}；"
+        f"床层高 {_rec_view['bed_h_m']:.2f} m；N={_rec_view['n_cstr']:.2f}；"
+        f"压降 {_rec_view['dp_kpa']:.0f} kPa。"
+        f"设计 HRT = 几何容积 {_rec_view['total_geom_vol_m3']:.1f} m³ "
+        f"/ 小时流量 {_rec_view['ql_total_m3h']:.2f} m³/h × 60。"
+        f"CFD-ML 预测 HRT={_rec_view.get('hrt_ml_min', _rec_view['hrt_min']):.1f} min（仅对照，不参与核算）。"
+    )
+    st.caption(
+        f"化学反应网络(CRN)预估 {crn_pct:.1f}%（两步 A→B→C，用于结构优选与臭氧用量）。"
+        f"串联釜公式 {TIS_FORMULA} 预估 {formula_pct:.1f}%"
+        f"（k1_eff={_kinfo_view['k1_eff']:.4f} 1/min，HRT={_rec_view['hrt_min']:.1f} min，"
+        f"N={_rec_view['n_cstr']:.2f}）。两套数字不要混用。"
+    )
+    if missed:
+        st.caption(
+            f"网格内最高 CRN 去除率 {best_grid*100:.1f}%，未达目标 {target_removal_pct:.0f}%。"
+            f"下列方案为「不低于网格最高值的 97%」中容积最小者，不是达标方案。"
+        )
+    else:
+        st.caption(
+            f"在 CRN 去除率不低于网格最优 {best_grid*100:.1f}% 的 97% 的方案中取容积最小。"
+        )
+    st.caption(
+        f"气液比 {_rec_view['glr']:.1f}，单座液量 {_rec_view['Ql_m3h']:.2f} m³/h，"
+        f"合计气量 {n_u * _rec_view['Qg_m3h']:.1f} m³/h。"
+    )
+    _econ_view = estimate_economics(
+        float(flow_rate), float(total_cod),
+        design_removal=float(_rec_view["cod_removal"]),
+        hrt_min=float(_rec_view["hrt_min"]),
+        volume_m3=float(_rec_view["total_geom_vol_m3"]),
+        bed_frac=float(_rec_view["bed_frac"]),
+        n_units=n_u,
+        qg_unit_m3h=float(_rec_view["Qg_m3h"]),
     )
 
-_inv_view = None
-if float(flow_rate) > 0 and total_cod > 0:
-    _ens = tuple(str(p.get("en") or "") for p in pollutants if p.get("en"))
-    _iid = UI_INDUSTRIES.get(industry, "")
+if inputs_ok and _rec_view:
     with st.spinner("按目标去除率反推所需 k..."):
         _inv_view = cached_inverse_k(
             float(flow_rate), float(total_cod),
             float(target_removal_pct) / 100.0, _iid, _ens,
-            float(_kinfo_view["k_scale"]))
+            float(_kinfo_view["k_scale"]),
+            float(_rec_view["hrt_min"]), float(_rec_view["n_cstr"]))
 if _inv_view:
     st.subheader("反向搜索所需 k")
     hydro = _inv_view["hydro"]
     sel = _inv_view["selected"]
+    sel_k1 = sel.get("k1")
     k1v, k2v, k3v, k4v = st.columns(4)
-    k1v.metric("水力 HRT / N", f"{hydro['hrt_min']:.0f} min",
-               f"N={hydro['n_cstr']:.2f}")
-    k2v.metric("所需 k1 (基准)", f"{_inv_view['k1_required']:.4f} 1/min",
-               f"k2={_inv_view['k2_required']:.4f}")
-    k3v.metric("所需 k1 (强化后)", f"{_inv_view['k1_eff_required']:.4f} 1/min")
-    if sel.get("k1") is not None:
-        k4v.metric("所选污染物 k1", f"{sel['k1']:.4f} 1/min")
+    k1v.metric("设计 HRT / N", f"{hydro['hrt_min']:.1f} min")
+    k2v.metric("所需 k1 (1/min)", f"{_inv_view['k1_required']:.4f}")
+    k3v.metric("所需 k1_eff (1/min)", f"{_inv_view['k1_eff_required']:.4f}")
+    if sel_k1 is not None:
+        k4v.metric("所选污染物 k1 (1/min)", f"{sel_k1:.4f}")
     else:
-        k4v.metric("所选污染物 k1", "未命中")
+        k4v.metric("所选污染物 k1 (1/min)", "未命中")
+    st.caption(
+        f"公式 {_inv_view.get('formula', TIS_FORMULA)}。"
+        f"HRT={hydro['hrt_min']:.2f} min，N={hydro['n_cstr']:.2f}，"
+        f"目标 {target_removal_pct:.0f}% → 所需 k1={_inv_view['k1_required']:.4f} 1/min"
+        f"（k2=0.375×k1={_inv_view['k2_required']:.4f} 1/min）。"
+        f"与推荐反应器使用同一 HRT。"
+    )
+    if sel.get("pollutant"):
+        st.caption(
+            f"页眉/选中行：{_pollutant_zh(sel['pollutant'])} k1={sel_k1:.4f} 1/min。"
+            f"匹配规则：本次设计污染物 → 同行业 → |k−所需 k| 最小。"
+        )
+        st.caption(
+            f"技术倍率 {_kinfo_view['formula']}；"
+            f"所选 k1 {sel_k1:.4f} → k1_eff {sel_k1 * _kinfo_view['k_scale']:.4f} 1/min。"
+        )
     if sel.get("achieved_removal") is not None:
         st.caption(
-            f"当前表中 k 在该水力条件下预估去除率 "
-            f"{sel['achieved_removal']*100:.1f}% (目标 {target_removal_pct:.0f}%)。"
+            f"所选 k 代入串联釜公式预估去除率 "
+            f"{sel['achieved_removal']*100:.1f}%（目标 {target_removal_pct:.0f}%）。"
         )
     if not _inv_view.get("reachable"):
-        st.warning("当前流量对应的水力 HRT 不足以达到目标去除率, 即使 k 取上限。")
+        st.warning("当前设计 HRT 不足以达到目标去除率。")
     match_rows = []
     for m in _inv_view.get("matches") or []:
+        mark = "是" if sel.get("pollutant") == m["pollutant"] else ""
         match_rows.append({
+            "选中": mark,
             "行业": m["industry_zh"],
             "污染物": _pollutant_zh(m["pollutant"]),
-            "k1": round(m["k1"], 5),
-            "k2": round(m["k2"], 5),
+            "k1_1每min": round(m["k1"], 5),
+            "k2_1每min": round(m["k2"], 5),
             "相对误差": f"{m['rel_err']*100:.1f}%",
             "k/所需": f"{m['k_ratio']:.2f}",
         })
     if match_rows:
-        st.caption("母体表中与所需 k 最接近的污染物 (同污染物、同行业优先)。")
-        st.dataframe(match_rows, use_container_width=True, hide_index=True)
+        st.caption("仅列出本次设计污染物（同行业）。第一行即选中项。")
+        st.dataframe(match_rows, width="stretch", hide_index=True)
 
 _cmp = metrics_table()
 if not _cmp.empty:
-    with st.expander("CFD-ML 模型对比 (测试集)", expanded=False):
-        st.caption("150 组 80/20 划分, 5 折网格搜索。每项目标取测试 R2 最高者用于预测。")
-        st.dataframe(_cmp, use_container_width=True, hide_index=True)
+    with st.expander("CFD-ML 模型对比（测试集）", expanded=False):
+        st.caption("150 组 80/20 划分，5 折网格搜索。每项目标取测试集决定系数(R²)最高者用于预测。")
+        st.dataframe(_cmp, width="stretch", hide_index=True)
 
-with st.expander("ThOD 换算明细", expanded=True):
+with st.expander("理论需氧量(ThOD)换算明细", expanded=True):
     st.table([{
         "污染物": p["name"],
         "浓度 (mg/L)": round(p["concentration"], 2),
@@ -812,57 +956,60 @@ with st.expander("ThOD 换算明细", expanded=True):
         "来源": SOURCE_LABEL.get(p.get("source", ""), p.get("source", "")),
     } for p in pollutants])
 
-st.divider()
+if _econ_view:
+    st.subheader("运行成本（锁定计算器）")
+    e1, e2, e3, e4 = st.columns(4)
+    e1.metric("CRN 预估去除率", f"{_econ_view['design_removal']*100:.1f}%")
+    e2.metric("臭氧需求量", f"{_econ_view['o3_kg_per_day']:.1f} kg/d")
+    e3.metric("几何容积", f"{_econ_view['volume_m3']:.1f} m³")
+    e4.metric("吨水运行成本", f"{_econ_view['total_cost']:.2f} 元/m³")
+    st.caption(
+        f"臭氧 = 日水量×设计COD×CRN预估去除率×1.5/1000 = "
+        f"{_econ_view['flow_m3d']:.0f}×{total_cod:.1f}×{_econ_view['design_removal']:.3f}×1.5/1000 "
+        f"= {_econ_view['o3_kg_per_day']:.1f} kg/d。"
+        f"分项：电费 {_econ_view['elec_cost']:.3f} + 氧源 {_econ_view['lox_cost']:.3f} "
+        f"+ 催化剂 {_econ_view['catalyst_cost']:.3f} = {_econ_view['total_cost']:.3f} 元/m³。"
+        f"HRT {_econ_view['hrt_min']:.1f} min。版本 {CALC_VERSION}。"
+    )
 
-# ---------------- 报告生成 ----------------
-st.subheader("设计与经济性分析报告")
+st.divider()
+st.subheader("设计与运行成本估算报告")
 left, right = st.columns([1, 2])
 with left:
-    generate = st.button("生成设计与经济性分析报告", type="primary",
-                         use_container_width=True)
+    generate = st.button(
+        "生成设计与运行成本估算报告", type="primary",
+        width="stretch", disabled=not inputs_ok)
 with right:
-    st.caption("点击后先执行知识库 (RAG) 检索, 再按固定模板拼装 Prompt 交由 LLM 生成报告。")
+    st.caption("检索知识库(RAG)后，用锁定数字生成报告；大模型只写叙述，不得改数字。")
 
-if generate:
-    if float(flow_rate) <= 0:
-        st.error("请填写处理水量。")
-        st.stop()
-    if total_cod <= 0:
-        st.error("等效初始 COD 为 0, 请填写 COD 或污染物浓度。")
-        st.stop()
+if not inputs_ok:
+    st.info("请填写大于 0 的处理水量和 COD（或污染物浓度）后生成报告。")
 
+if generate and inputs_ok and _rec_view and _econ_view:
     pollutant_details = "; ".join(
         f"{p['name']} {p['concentration']:.1f} mg/L (ThOD {p['thod']})"
         for p in pollutants)
-
+    kinfo = _kinfo_view
+    rec = _rec_view
+    inv = _inv_view
+    econ = _econ_view
+    crn_pct = float(rec["cod_removal"]) * 100.0
+    formula_pct = float(rec.get("formula_removal") or 0.0) * 100.0
+    expected_removal = (
+        f"{crn_pct:.1f}% (CFD-ML+CRN，HRT {rec['hrt_min']:.1f} min，"
+        f"N={rec['n_cstr']:.2f})"
+    )
     with st.status("知识库检索中...", expanded=False) as status_box:
-        k1_base, k2_base = mean_base_k(pollutants)
-        kinfo = enhance_k(k1_base, k2_base, catalyst_bin, packing_bin, bubble_bin)
         tech_rag = search_k_rag(
             catalyst_bin, packing_bin, bubble_bin, pollutants)
         industry_rag = mock_rag_search(industry, pollutants, total_cod)
         rag_context = tech_rag + "\n\n" + industry_rag
         status_box.update(label="知识库检索完成", state="complete")
-
-    with st.expander("RAG 检索上下文", expanded=False):
+    with st.expander("知识库(RAG)检索上下文", expanded=False):
         st.text(rag_context)
 
-    expected_removal = predict_with_surrogate(
-        flow_rate, total_cod, k_scale=kinfo["k_scale"],
-        k1=kinfo["k1_base"], k2=kinfo["k2_base"])
-    rec = cached_recommend(
-        float(flow_rate), float(kinfo["k1_base"]), float(kinfo["k2_base"]),
-        float(total_cod), float(kinfo["k_scale"]))
-    if rec:
-        expected_removal = (
-            f"{rec['cod_removal']*100:.1f}% (CFD-ML 推荐结构 + 模块3 CRN, "
-            f"HRT {rec['hrt_min']:.0f} min, N={rec['n_cstr']:.2f})")
-    ens_t = tuple(str(p.get("en") or "") for p in pollutants if p.get("en"))
-    inv = cached_inverse_k(
-        float(flow_rate), float(total_cod),
-        float(target_removal_pct) / 100.0,
-        UI_INDUSTRIES.get(industry, ""), ens_t, float(kinfo["k_scale"]))
-
+    pb = econ.get("payback_years")
+    pb_txt = f"{pb:.1f} 年" if pb else "按假设收费无法回收"
     prompt = LLM_PROMPT_TEMPLATE.format(
         industry=industry,
         flow_rate=f"{flow_rate:.0f}",
@@ -878,10 +1025,25 @@ if generate:
         k1_eff=f"{kinfo['k1_eff']:.4f}",
         k2_eff=f"{kinfo['k2_eff']:.4f}",
         crn_removal=expected_removal,
+        calc_version=CALC_VERSION,
+        flow_tpd_txt=f"{econ['flow_m3d']:.0f}",
+        flow_m3h_txt=f"{econ['flow_m3h']:.2f}",
+        daily_cod_load_txt=f"{daily_cod_load:.1f}",
+        crn_removal_pct=f"{crn_pct:.1f}",
+        formula_removal_pct=f"{formula_pct:.1f}",
+        tis_formula=TIS_FORMULA,
+        o3_kg_d=f"{econ['o3_kg_per_day']:.1f}",
+        qg_total=f"{econ['qg_total_m3h']:.1f}",
+        catalyst_ton=f"{econ['catalyst_ton']:.2f}",
+        elec_cost=f"{econ['elec_cost']:.3f}",
+        lox_cost=f"{econ['lox_cost']:.3f}",
+        catalyst_cost=f"{econ['catalyst_cost']:.3f}",
+        total_cost=f"{econ['total_cost']:.3f}",
+        capex=f"{econ['capex_wan']:.1f}",
+        payback=pb_txt,
         **rec_prompt_fields(rec),
         **inverse_prompt_fields(inv, float(target_removal_pct)),
     )
-
     context = {
         "industry": industry,
         "flow_rate": flow_rate,
@@ -891,33 +1053,33 @@ if generate:
         "catalyst_label": kinfo["catalyst_label"],
         "packing_label": kinfo["packing_label"],
         "bubble_label": kinfo["bubble_label"],
+        "econ": econ,
+    }
+    with st.status("生成报告中...", expanded=False) as status_box:
+        llm_md = sanitize_report(call_llm(prompt, context))
+        appendix = build_locked_appendix(
+            econ, rec, kinfo, float(target_removal_pct), formula_pct, crn_pct)
+        report_md = llm_md.rstrip() + "\n" + appendix
+        status_box.update(label="报告生成完成", state="complete")
+    st.session_state["saved_report"] = {
+        "md": report_md,
+        "docx": markdown_to_docx_bytes(report_md),
+        "name": f"ozonation_report_{industry}_{int(flow_rate)}tpd.docx",
+        "econ": econ,
     }
 
-    with st.status("大模型生成报告中...", expanded=False) as status_box:
-        report_md = sanitize_report(call_llm(prompt, context))
-        status_box.update(label="报告生成完成", state="complete")
-
-    econ_kw = {}
-    if rec:
-        econ_kw = {
-            "design_removal": float(rec["cod_removal"]),
-            "hrt_min": float(rec["hrt_min"]),
-            "volume_m3": float(rec["total_geom_vol_m3"]),
-            "bed_frac": float(rec["bed_frac"]),
-        }
-    econ = estimate_economics(flow_rate, total_cod, **econ_kw)
-    m1, m2, m3, m4 = st.columns(4)
-    m1.metric("预估 COD 去除率", expected_removal.split(" ")[0])
-    m2.metric("臭氧需求量", f"{econ['o3_kg_per_day']:.1f} kg/d")
-    m3.metric("反应器有效容积", f"{econ['volume_m3']:.1f} m³",
-              f"HRT {econ['hrt_min']:.0f} min")
-    m4.metric("综合吨水成本", f"{econ['total_cost']:.2f} 元/m³")
-
-    st.divider()
-    st.markdown(report_md)
+saved = st.session_state.get("saved_report")
+if saved:
+    st.caption("上次生成的报告会保留，直到再次点击生成。数字以附录锁定核算为准。")
+    st.markdown(saved["md"])
     st.download_button(
-        "下载报告 (Word)", data=markdown_to_docx_bytes(report_md),
-        file_name=f"ozonation_report_{industry}_{int(flow_rate)}tpd.docx",
+        "下载报告 (Word)", data=saved["docx"],
+        file_name=saved["name"],
         mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document")
-else:
-    st.info("请在左侧完成工况输入, 然后点击 **生成设计与经济性分析报告**。")
+
+st.markdown(
+    '<div style="text-align:center;color:#64748b;font-size:0.85rem;padding:1.2rem 0 0.4rem;">'
+    '<a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener" '
+    'style="color:#64748b;">京ICP备2026040395号-1</a></div>',
+    unsafe_allow_html=True,
+)

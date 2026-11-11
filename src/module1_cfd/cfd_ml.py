@@ -346,12 +346,19 @@ def _structure_candidates(
     return cands, n_units, ql_total
 
 
+def _geom_hrt_min(geom_vol_m3: float, ql_m3h: float) -> float:
+    """设计用 HRT: 几何容积 / 小时流量, 单位 min。"""
+    return float(geom_vol_m3) / max(float(ql_m3h), 1e-12) * 60.0
+
+
 def _annotate_geom(rec: Dict, n_units: int, ql_total: float,
                    flow_tpd: float) -> Dict:
     area = math.pi * (rec["D_m"] / 2.0) ** 2
     geom_vol = area * rec["H_m"]
-    hrt_min = float(rec["hrt_s"]) / 60.0
+    hrt_ml_min = float(rec["hrt_s"]) / 60.0
+    hrt_min = _geom_hrt_min(geom_vol, rec["Ql_m3h"])
     out = dict(rec)
+    out["hrt_ml_min"] = hrt_ml_min
     out["hrt_min"] = hrt_min
     out["geom_vol_m3"] = geom_vol
     out["n_units"] = n_units
@@ -393,13 +400,16 @@ def recommend_reactor(
     用代理 HRT/N + CRN 选 COD 去除率最高的结构。
     流量超出单塔训练域时拆成并列多座。
     """
-    from module3_ml.crn_ode_solver import solve_n_cstr
+    from module3_ml.crn_ode_solver import solve_n_cstr, tanks_in_series_removal
 
     cands, n_units, ql_total = _structure_candidates(flow_tpd, n_units_cap)
     pred = predict_flowfield(cands)
     scored = []
     for rec in pred.to_dict("records"):
-        hrt_min = float(rec["hrt_s"]) / 60.0
+        area = math.pi * (rec["D_m"] / 2.0) ** 2
+        geom_vol = area * rec["H_m"]
+        hrt_min = _geom_hrt_min(geom_vol, rec["Ql_m3h"])
+        hrt_ml_min = float(rec["hrt_s"]) / 60.0
         try:
             sol = solve_n_cstr(
                 hrt_min=hrt_min, k1=k1, k2=k2,
@@ -408,13 +418,16 @@ def recommend_reactor(
             removal = float(sol["final_cod_removal_rate"])
         except Exception:
             continue
-        area = math.pi * (rec["D_m"] / 2.0) ** 2
-        geom_vol = area * rec["H_m"]
+        k_eff = float(k1) * max(float(k_scale), 1e-9)
+        formula_r = tanks_in_series_removal(
+            k_eff, hrt_min, float(rec["n_cstr"]))
         score = removal - 0.0015 * max(float(rec["dp_kpa"]) - 90.0, 0.0)
         scored.append({
             **rec,
             "hrt_min": hrt_min,
+            "hrt_ml_min": hrt_ml_min,
             "cod_removal": removal,
+            "formula_removal": formula_r,
             "geom_vol_m3": geom_vol,
             "score": score,
             "n_units": n_units,
@@ -448,17 +461,26 @@ def metrics_table() -> pd.DataFrame:
     for target, block in data.get("by_target", {}).items():
         winner = block.get("winner")
         for m in block.get("models", []):
+            def _num(key, nd=3):
+                try:
+                    return round(float(m.get(key)), nd)
+                except (TypeError, ValueError):
+                    return None
             rows.append({
                 "目标": TARGET_ZH.get(target, target),
-                "模型": m.get("model"),
-                "选用": "是" if m.get("model") == winner else "",
-                "CV R2": round(float(m.get("cv_r2") or 0), 3),
-                "训练 R2": round(float(m.get("train_r2") or 0), 3),
-                "测试 R2": round(float(m.get("test_r2") or 0), 3),
-                "测试 RMSE": round(float(m.get("test_rmse") or 0), 4),
-                "测试 MAE": round(float(m.get("test_mae") or 0), 4),
+                "模型": m.get("model") or "",
+                "选用": "是" if m.get("model") == winner else "—",
+                "CV_R2": _num("cv_r2"),
+                "训练_R2": _num("train_r2"),
+                "测试_R2": _num("test_r2"),
+                "测试_RMSE": _num("test_rmse", 4),
+                "测试_MAE": _num("test_mae", 4),
             })
-    return pd.DataFrame(rows)
+    out = pd.DataFrame(rows)
+    for col in ("CV_R2", "训练_R2", "测试_R2", "测试_RMSE", "测试_MAE"):
+        if col in out.columns:
+            out[col] = out[col].map(lambda x: "" if x is None else x)
+    return out
 
 
 if __name__ == "__main__":

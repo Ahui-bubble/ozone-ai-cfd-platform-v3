@@ -46,6 +46,26 @@ DEFAULT_N_CSTR = 3        # 串联釜数, 与模块1 提供的 RTD 拟合值对�
 COD_EQ_A = 1.0            # 特征污染物 A 的 COD 当量 (基准)
 COD_EQ_B = 0.6            # 中间产物 B 的 COD 当量, 小于 A
 STEADY_TIME_FACTOR = 12.0  # 积分时长 = 该系数 × 单釜停留时间, 确保到稳态
+TIS_FORMULA = "R = 1 - (1 + k1·HRT/N)^(-N)"
+
+
+def tanks_in_series_removal(k1: float, hrt_min: float, n_cstr: float) -> float:
+    """公示串联釜公式。k1: 1/min, HRT: min, N 可为小数。"""
+    n = max(float(n_cstr), 1e-9)
+    tau = max(float(hrt_min), 1e-12)
+    k = max(float(k1), 0.0)
+    return float(1.0 - (1.0 + k * tau / n) ** (-n))
+
+
+def invert_k_tanks_in_series(
+    hrt_min: float, n_cstr: float, target_removal: float,
+) -> float:
+    """由公示公式反推达到目标去除率所需的 k1 (1/min)。"""
+    target = min(max(float(target_removal), 1e-6), 0.999)
+    n = max(float(n_cstr), 1e-9)
+    tau = max(float(hrt_min), 1e-12)
+    remain = max(1.0 - target, 1e-12)
+    return float((n / tau) * (remain ** (-1.0 / n) - 1.0))
 
 
 def _cstr_odes(t, y, tau: float, k1: float, k2: float, feed) -> List[float]:

@@ -211,22 +211,43 @@ def enhance_k(k1: float, k2: float, catalyst_bin: str, packing_bin: str,
     return info
 
 
-def mean_base_k(pollutants: List[Dict]) -> Tuple[float, float]:
-    """按所选污染物在 kinetics_filled_all10 中取平均 k1/k2; 缺测用酚基准。"""
+def mean_base_k(pollutants: List[Dict], industry_id: str = "") -> Tuple[float, float]:
+    """设计用 k: 本次污染物按 COD 贡献加权的 k1/k2; 缺测用酚基准。"""
     from common.paths import KINETICS_FILLED_CSV
     path = KINETICS_FILLED_CSV
     k1_ph, k2_ph = 0.071, 0.02662
-    if not path.exists():
+    if not pollutants:
         return k1_ph, k2_ph
-    try:
-        import pandas as pd
-        df = pd.read_csv(path)
-    except Exception:
+    df = None
+    if path.exists():
+        try:
+            import pandas as pd
+            df = pd.read_csv(path)
+            df["k1"] = pd.to_numeric(df["k1"], errors="coerce")
+            df["k2"] = pd.to_numeric(df["k2"], errors="coerce")
+        except Exception:
+            df = None
+    num1 = num2 = den = 0.0
+    iid = str(industry_id or "")
+    for p in pollutants:
+        w = float(p.get("concentration") or 0.0) * float(p.get("thod") or 1.0)
+        if w <= 0:
+            continue
+        k1, k2 = k1_ph, k2_ph
+        en = str(p.get("en") or "")
+        if df is not None and en and "pollutant" in df.columns:
+            hit = df[df["pollutant"].astype(str) == en]
+            if iid and "industry_id" in hit.columns:
+                same = hit[hit["industry_id"].astype(str) == iid]
+                if not same.empty:
+                    hit = same
+            hit = hit.dropna(subset=["k1", "k2"])
+            if not hit.empty:
+                k1 = float(hit["k1"].median())
+                k2 = float(hit["k2"].median())
+        num1 += w * k1
+        num2 += w * k2
+        den += w
+    if den <= 0:
         return k1_ph, k2_ph
-    ens = {str(p.get("en") or "") for p in pollutants if p.get("en")}
-    if not ens or "pollutant" not in df.columns:
-        return k1_ph, k2_ph
-    hit = df[df["pollutant"].astype(str).isin(ens)]
-    if hit.empty:
-        return k1_ph, k2_ph
-    return float(hit["k1"].mean()), float(hit["k2"].mean())
+    return float(num1 / den), float(num2 / den)

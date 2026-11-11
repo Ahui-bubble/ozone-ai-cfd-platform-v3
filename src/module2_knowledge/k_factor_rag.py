@@ -95,7 +95,10 @@ def search_k_rag(
         names.append(str(p.get("name") or "").lower())
     names = [x for x in names if x]
 
-    skip_kw = ("光热", "储热", "白腐", "真菌", "photothermal", "white-rot")
+    skip_kw = (
+        "光热", "储热", "白腐", "真菌", "photothermal", "white-rot",
+        "white rot", "粉末堆积", "制药粉末", "储热填料", "fungi",
+    )
     scored = []
     for _, row in df.iterrows():
         blob = " ".join(str(row.get(c) or "") for c in
@@ -133,6 +136,13 @@ def search_k_rag(
     ]
     if not hits:
         for row in FALLBACK:
+            if str(row.get("catalyst_bin") or "") not in (catalyst_bin, "") and \
+               str(row.get("packing_bin") or "") not in (packing_bin, "") and \
+               str(row.get("bubble_bin") or "") not in (bubble_bin, ""):
+                continue
+            pol = str(row.get("pollutant") or "").lower()
+            if pol and names and not any(pol in n or n in pol for n in names):
+                continue
             lines.append(f"- ({row['tech']}) {row['rag_text']}")
         return "\n".join(lines)
     for score, row in hits:

@@ -5,7 +5,7 @@
 设计思想 (CFD-CRN 解耦):
     把复杂化学反应直接塞进 CFD, 求解代价高且极易不收敛。本平台改为解耦:
     CFD 只负责给出宏观流场特征 (HRT 与等效串联釜数 N),
-    化学部分交给这里的常微分方程组 (ODEs) 秒级求解。
+    化学部分交给这里的稳态代数网络秒级求解。
     同一个工况从"数小时"降到"毫秒", 才有可能高通量造出上千组数据。
 
 化学网络假定 (连串反应):
@@ -14,17 +14,19 @@
     再被继续氧化至彻底矿化。
 
 反应器模型:
-    N 个等体积 CSTR 串联 (默认 N=3) 近似真实反应器的非理想流动。
-    第 i 个釜的物料平衡 (单位停留时间 τ_i = HRT / N):
-        dC_A/dt = (C_A,in - C_A)/τ_i - k1·C_A
-        dC_B/dt = (C_B,in - C_B)/τ_i + k1·C_A - k2·C_B
-        dC_C/dt = (C_C,in - C_C)/τ_i + k2·C_B
-    逐釜积分到稳态, 上一釜出口即下一釜进口。
+    N 个等体积全混釜串联。N 取 CFD 给出的等效釜数四舍五入后的整数。
+    达标判断和臭氧用量用本网络的稳态代数解, 不用公示一级串联釜公式,
+    二者差异来自反应网络与 COD 定义不同, 不是沟流/短路修正。
+
+    第 i 釜稳态物料衡算 (τ = HRT / N):
+        A = A_in / (1 + k1·τ)
+        B = (B_in + k1·τ·A) / (1 + k2·τ)
+        C = C_in + k2·τ·B
+    进水 A=COD0, B=0, C=0; 上一釜出口即下一釜进口。
 
 COD 去除率:
-    C 已矿化不再贡献 COD; A 与 B 按各自 COD 当量折算,
-    中间产物 B 的 COD 当量系数 (COD_EQ_B) 默认 0.6, 即 B 比母体易降解、
-    单位摩尔耗氧更少。这一步是"代表物等效换算"的落点。
+    C 已矿化不再贡献 COD; 出水 COD = 1.0·A + 0.6·B。
+    R = 1 − COD_out / COD0。
 """
 
 import sys
@@ -32,7 +34,6 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 import numpy as np
-from scipy.integrate import solve_ivp
 
 _SRC_DIR = str(Path(__file__).resolve().parents[1])
 if _SRC_DIR not in sys.path:
@@ -45,8 +46,12 @@ logger = get_logger("crn_ode_solver")
 DEFAULT_N_CSTR = 3        # 串联釜数, 与模块1 提供的 RTD 拟合值对应
 COD_EQ_A = 1.0            # 特征污染物 A 的 COD 当量 (基准)
 COD_EQ_B = 0.6            # 中间产物 B 的 COD 当量, 小于 A
-STEADY_TIME_FACTOR = 12.0  # 积分时长 = 该系数 × 单釜停留时间, 确保到稳态
 TIS_FORMULA = "R = 1 - (1 + k1·HRT/N)^(-N)"
+CRN_FORMULA = (
+    "按 N=round(N_CFD) 级串联逐步计算（不可只代一次 τ=HRT/N）："
+    "每一级 A=A_in/(1+k1·τ), B=(B_in+k1·τ·A)/(1+k2·τ), C=C_in+k2·τ·B；"
+    "τ=HRT/N；进水 A=COD0,B=C=0；出水 COD=1.0·A+0.6·B；R=1-COD_out/COD0"
+)
 
 
 def tanks_in_series_removal(k1: float, hrt_min: float, n_cstr: float) -> float:
@@ -55,6 +60,40 @@ def tanks_in_series_removal(k1: float, hrt_min: float, n_cstr: float) -> float:
     tau = max(float(hrt_min), 1e-12)
     k = max(float(k1), 0.0)
     return float(1.0 - (1.0 + k * tau / n) ** (-n))
+
+
+def invert_hrt_crn(
+    k1: float,
+    k2: float,
+    n_cstr: float,
+    initial_cod: float,
+    target_removal: float,
+    k_scale: float = 1.0,
+    hrt_hi: float = 400.0,
+) -> Dict:
+    """反推达到目标 CRN 去除率所需的 HRT (min)。"""
+    target = min(max(float(target_removal), 0.05), 0.995)
+    lo, hi = 0.5, float(hrt_hi)
+    sol_hi = solve_n_cstr(
+        hi, k1, k2, initial_cod, n_cstr=n_cstr, k_scale=k_scale)
+    r_hi = float(sol_hi["final_cod_removal_rate"])
+    if r_hi + 1e-6 < target:
+        return {"hrt_min": hi, "reachable": False, "achieved": r_hi}
+    for _ in range(28):
+        mid = 0.5 * (lo + hi)
+        r = float(solve_n_cstr(
+            mid, k1, k2, initial_cod, n_cstr=n_cstr, k_scale=k_scale
+        )["final_cod_removal_rate"])
+        if r >= target:
+            hi = mid
+        else:
+            lo = mid
+    sol = solve_n_cstr(hi, k1, k2, initial_cod, n_cstr=n_cstr, k_scale=k_scale)
+    return {
+        "hrt_min": float(hi),
+        "reachable": True,
+        "achieved": float(sol["final_cod_removal_rate"]),
+    }
 
 
 def invert_k_tanks_in_series(
@@ -68,19 +107,13 @@ def invert_k_tanks_in_series(
     return float((n / tau) * (remain ** (-1.0 / n) - 1.0))
 
 
-def _cstr_odes(t, y, tau: float, k1: float, k2: float, feed) -> List[float]:
-    """
-    单个 CSTR 的 ODE 右端项。
-
-    y = [C_A, C_B, C_C]; feed 为该釜进料浓度 (上一釜出口)。
-    停留项 (C_in - C)/tau 与反应项叠加, 积分到 dy/dt≈0 即稳态出口浓度。
-    """
-    c_a, c_b, c_c = y
-    f_a, f_b, f_c = feed
-    d_a = (f_a - c_a) / tau - k1 * c_a
-    d_b = (f_b - c_b) / tau + k1 * c_a - k2 * c_b
-    d_c = (f_c - c_c) / tau + k2 * c_b
-    return [d_a, d_b, d_c]
+def _steady_cstr_outlet(feed, tau: float, k1: float, k2: float) -> List[float]:
+    """单釜稳态出口。A=A_in/(1+k1τ), B=(B_in+k1τ A)/(1+k2τ), C=C_in+k2τ B。"""
+    a_in, b_in, c_in = feed
+    a = a_in / (1.0 + k1 * tau)
+    b = (b_in + k1 * tau * a) / (1.0 + k2 * tau)
+    c = c_in + k2 * tau * b
+    return [max(float(a), 0.0), max(float(b), 0.0), max(float(c), 0.0)]
 
 
 def solve_n_cstr(
@@ -93,7 +126,7 @@ def solve_n_cstr(
     k_scale: float = 1.0,
 ) -> Dict:
     """
-    求解 N-CSTR 串联下的连串反应, 返回最终浓度与 COD 去除率。
+    求解 N 釜串联两步反应的稳态代数解, 返回浓度与 COD 去除率。
 
     参数:
         hrt_min      反应器有效停留时间 (min), 由模块1 CFD 提供
@@ -117,36 +150,32 @@ def solve_n_cstr(
     k1 = float(k1) * float(k_scale)
     k2 = float(k2) * float(k_scale)
 
-    n = max(1, int(round(n_cstr)))
+    n_cfd = float(n_cstr)
+    n = max(1, int(round(n_cfd)))
     tau = hrt_min / n
-    t_span = (0.0, tau * STEADY_TIME_FACTOR)
 
     feed = [float(initial_cod), 0.0, 0.0]
     stage_profile = []
     for stage in range(1, n + 1):
-        sol = solve_ivp(
-            _cstr_odes, t_span, feed,
-            args=(tau, float(k1), float(k2), tuple(feed)),
-            method="LSODA", rtol=1e-8, atol=1e-10, dense_output=False)
-        if not sol.success:
-            raise RuntimeError(f"第 {stage} 釜 ODE 求解失败: {sol.message}")
-        # 取积分末端即该釜稳态出口浓度
-        outlet = [max(float(v), 0.0) for v in sol.y[:, -1]]
+        outlet = _steady_cstr_outlet(feed, tau, float(k1), float(k2))
         stage_profile.append({"stage": stage, "c_a": outlet[0],
                               "c_b": outlet[1], "c_c": outlet[2]})
         feed = outlet
 
     c_a, c_b, c_c = feed
-    # 出水 COD = A 全额 + B 折算; C 已矿化不计
-    final_cod = COD_EQ_A * c_a + cod_eq_b * c_b
+    final_cod = COD_EQ_A * c_a + float(cod_eq_b) * c_b
     removal = 1.0 - final_cod / initial_cod
     return {
-        "hrt_min": hrt_min,
+        "hrt_min": float(hrt_min),
+        "n_cfd": n_cfd,
         "n_cstr": n,
         "tau_per_stage_min": tau,
         "k1": float(k1),
         "k2": float(k2),
         "k_scale": float(k_scale),
+        "cod_eq_a": COD_EQ_A,
+        "cod_eq_b": float(cod_eq_b),
+        "formula": CRN_FORMULA,
         "initial_cod": float(initial_cod),
         "c_a": c_a,
         "c_b": c_b,

@@ -433,7 +433,22 @@ def industry_catalog(industry_zh: str) -> List[Dict]:
 
 
 def names_for(industry_zh: str) -> List[str]:
-    return [r["name"] for r in industry_catalog(industry_zh)]
+    names = [r["name"] for r in industry_catalog(industry_zh)]
+    seen = set(names)
+    try:
+        from module2_knowledge.k_inverse_search import load_kinetics
+        df = load_kinetics()
+        iid = UI_INDUSTRIES[industry_zh]
+        if "industry_id" in df.columns and "pollutant" in df.columns:
+            extra = df[df["industry_id"].astype(str) == str(iid)]["pollutant"]
+            for en in extra.astype(str):
+                zh = POLLUTANT_ZH.get(en, en)
+                if zh and zh not in seen:
+                    names.append(zh)
+                    seen.add(zh)
+    except Exception:
+        pass
+    return names
 
 
 def _by_name(catalog: List[Dict]) -> Dict[str, Dict]:

@@ -53,13 +53,15 @@ TEST_SIZE = 0.20
 RANDOM_STATE = 42
 CV_FOLDS = 5
 
-# 训练域 (用于反向搜索约束)
-H_RANGE = (2.0, 10.0)
-D_RANGE = (0.50, 2.00)
+# 训练域核心 + 设计搜索略放宽 (多座、稍大 D/H，避免单塔过高)
+H_RANGE = (2.0, 12.0)
+D_RANGE = (0.50, 2.50)
 BED_CHOICES = (0.0, 0.35, 0.50)
 GLR_CHOICES = (4.0, 6.0, 8.0, 10.0, 12.0)
 VL_RANGE = (5.0, 20.0)
 QL_TRAIN_MAX = 55.0
+H_MAX_BUILD = 12.0
+N_UNITS_SEARCH_CAP = 12
 
 
 def ingest_excel(src=None, dest=None) -> pd.DataFrame:
@@ -301,12 +303,15 @@ def _vl_mh(ql_m3h: float, d_m: float) -> float:
 
 
 def _structure_candidates(
-    flow_tpd: float, n_units_cap: int = 20,
+    flow_tpd: float, n_units_cap: int = 20, n_units: Optional[int] = None,
 ) -> Tuple[List[Dict], int, float]:
-    """按流量生成训练域内的结构候选; 超量则并列拆分。"""
+    """按流量生成结构候选; 超量则并列拆分。n_units 给定时不再按流量下限取座数。"""
     ql_total = max(float(flow_tpd), 1e-6) / 24.0
-    n_units = max(1, int(math.ceil(ql_total / QL_TRAIN_MAX)))
-    n_units = min(n_units, n_units_cap)
+    if n_units is None:
+        n_units = max(1, int(math.ceil(ql_total / QL_TRAIN_MAX)))
+        n_units = min(n_units, n_units_cap)
+    else:
+        n_units = max(1, min(int(n_units), n_units_cap))
     ql = ql_total / n_units
 
     h_grid = np.linspace(H_RANGE[0], H_RANGE[1], 9)
@@ -387,25 +392,68 @@ def recommend_hydraulics(flow_tpd: float, n_units_cap: int = 20) -> Dict:
     return best
 
 
+def _plain_crn(sol: Dict) -> Dict:
+    skip = {"stage_profile", "formula"}
+    out = {}
+    for key, val in sol.items():
+        if key in skip:
+            continue
+        if isinstance(val, (int, float)):
+            out[key] = float(val)
+        else:
+            out[key] = val
+    out["n_cstr"] = int(sol.get("n_cstr") or 1)
+    out["formula"] = sol.get("formula")
+    stages = []
+    for row in sol.get("stage_profile") or []:
+        stages.append({
+            "stage": int(row["stage"]),
+            "c_a": float(row["c_a"]),
+            "c_b": float(row["c_b"]),
+            "c_c": float(row["c_c"]),
+        })
+    out["stage_profile"] = stages
+    return out
+
+
 def recommend_reactor(
     flow_tpd: float,
     k1: float,
     k2: float,
     initial_cod: float,
     k_scale: float = 1.0,
-    n_units_cap: int = 20,
+    n_units_cap: int = N_UNITS_SEARCH_CAP,
+    target_removal: float = 0.0,
 ) -> Dict:
     """
-    反向搜索: 流量与 k 固定, 在训练域内扫 H/D/床层/气液比,
-    用代理 HRT/N + CRN 选 COD 去除率最高的结构。
-    流量超出单塔训练域时拆成并列多座。
+    反向搜索: 加权 k 固定, 扫座数/H/D/床层/气液比。
+    若给定目标去除率, 在 CRN≥目标 的方案中取合计容积最小;
+    否则在网格最高去除率附近取容积最小。
     """
-    from module3_ml.crn_ode_solver import solve_n_cstr, tanks_in_series_removal
+    from module3_ml.crn_ode_solver import (
+        invert_hrt_crn, solve_n_cstr, tanks_in_series_removal,
+    )
 
-    cands, n_units, ql_total = _structure_candidates(flow_tpd, n_units_cap)
-    pred = predict_flowfield(cands)
+    ql_total = max(float(flow_tpd), 1e-6) / 24.0
+    n_min = max(1, int(math.ceil(ql_total / QL_TRAIN_MAX)))
+    n_max = min(int(n_units_cap), max(n_min + 6, 4))
+    rows: List[Dict] = []
+    for n in range(n_min, n_max + 1):
+        cands, n_u, _ = _structure_candidates(
+            flow_tpd, n_units_cap=n_units_cap, n_units=n)
+        for c in cands:
+            item = dict(c)
+            item["_n_units"] = n_u
+            rows.append(item)
+    if not rows:
+        raise RuntimeError("反向搜索无可行结构, 请检查流量是否过大或过小")
+    pred = predict_flowfield(rows)
     scored = []
+    target = max(float(target_removal or 0.0), 0.0)
     for rec in pred.to_dict("records"):
+        n_units = int(rec.get("_n_units") or n_min)
+        if float(rec.get("H_m") or 0) > H_MAX_BUILD + 1e-9:
+            continue
         area = math.pi * (rec["D_m"] / 2.0) ** 2
         geom_vol = area * rec["H_m"]
         hrt_min = _geom_hrt_min(geom_vol, rec["Ql_m3h"])
@@ -421,27 +469,52 @@ def recommend_reactor(
         k_eff = float(k1) * max(float(k_scale), 1e-9)
         formula_r = tanks_in_series_removal(
             k_eff, hrt_min, float(rec["n_cstr"]))
-        score = removal - 0.0015 * max(float(rec["dp_kpa"]) - 90.0, 0.0)
+        total_vol = geom_vol * n_units
         scored.append({
-            **rec,
+            **{k: v for k, v in rec.items() if k != "_n_units"},
             "hrt_min": hrt_min,
             "hrt_ml_min": hrt_ml_min,
             "cod_removal": removal,
             "formula_removal": formula_r,
+            "crn": _plain_crn(sol),
             "geom_vol_m3": geom_vol,
-            "score": score,
+            "total_geom_vol_m3": total_vol,
             "n_units": n_units,
             "ql_total_m3h": ql_total,
         })
     if not scored:
         raise RuntimeError("反向搜索无可行结构, 请检查流量是否过大或过小")
     best_rem = max(x["cod_removal"] for x in scored)
-    near = [x for x in scored if x["cod_removal"] >= 0.97 * best_rem]
-    near.sort(key=lambda x: (x["geom_vol_m3"], x["dp_kpa"], -x["cod_removal"]))
-    best = near[0]
+    meets_target = False
+    if target > 1e-9:
+        pool = [x for x in scored if x["cod_removal"] + 1e-6 >= target]
+        if pool:
+            pool.sort(key=lambda x: (
+                x["total_geom_vol_m3"], x["H_m"], x["dp_kpa"], -x["cod_removal"]))
+            best = pool[0]
+            meets_target = True
+        else:
+            near = [x for x in scored if x["cod_removal"] >= 0.97 * best_rem]
+            near.sort(key=lambda x: (
+                -x["cod_removal"], x["total_geom_vol_m3"], x["dp_kpa"]))
+            best = near[0]
+    else:
+        near = [x for x in scored if x["cod_removal"] >= 0.97 * best_rem]
+        near.sort(key=lambda x: (x["total_geom_vol_m3"], x["dp_kpa"], -x["cod_removal"]))
+        best = near[0]
+    best = dict(best)
     best["best_removal_in_grid"] = best_rem
-    best["total_geom_vol_m3"] = best["geom_vol_m3"] * n_units
+    best["meets_target"] = meets_target
+    best["target_removal"] = target
     best["flow_tpd"] = float(flow_tpd)
+    gap = invert_hrt_crn(
+        k1, k2, float(best["n_cstr"]), max(initial_cod, 1e-6),
+        target if target > 1e-9 else best_rem, k_scale=k_scale)
+    v_need = ql_total * float(gap["hrt_min"]) / 60.0
+    best["hrt_needed_min"] = float(gap["hrt_min"])
+    best["vol_needed_m3"] = v_need
+    best["vol_gap_m3"] = max(0.0, v_need - float(best["total_geom_vol_m3"]))
+    best["crn_invert_reachable"] = bool(gap.get("reachable"))
     return best
 
 

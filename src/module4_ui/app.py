@@ -35,13 +35,17 @@ if _SRC_DIR not in sys.path:
 
 from common.llm_client import backend_status, chat
 from common.paths import XGB_SURROGATE_MODEL, ensure_project_dirs, get_logger
-from module1_cfd.cfd_ml import metrics_table, recommend_reactor
+from module1_cfd import cfd_ml as _cfd
 from module2_knowledge.k_factor_rag import search_k_rag
 from module2_knowledge.k_inverse_search import inverse_search_k
 from module3_ml import crn_ode_solver as _crn
 from module3_ml import k_enhancement as _kenh
+_cfd = importlib.reload(_cfd)
 _crn = importlib.reload(_crn)
 _kenh = importlib.reload(_kenh)
+fallback_reactor = _cfd.fallback_reactor
+metrics_table = _cfd.metrics_table
+recommend_reactor = _cfd.recommend_reactor
 TIS_FORMULA = _crn.TIS_FORMULA
 solve_n_cstr = _crn.solve_n_cstr
 tanks_in_series_removal = _crn.tanks_in_series_removal
@@ -73,7 +77,7 @@ st.set_page_config(
 # =====================================================================
 # 需求2: 固定 LLM Prompt 模板 (原文保留, 不可精简)
 # =====================================================================
-CALC_VERSION = "econ-v4-20261111"
+CALC_VERSION = "econ-v5-20261111"
 
 LLM_PROMPT_TEMPLATE = """你是一位资深的环境工程与物理化学专家。请根据以下用户提供的水质工况，以及检索到的知识库(RAG)信息，生成一份专业的《催化臭氧氧化反应器设计与运行成本估算报告》。
 
@@ -125,8 +129,8 @@ LLM_PROMPT_TEMPLATE = """你是一位资深的环境工程与物理化学专家�
 - 气量按全部并列塔合计：{qg_total} m³/h
 - 催化剂装填：{catalyst_ton} t（堆积密度 1.20 t/m³）
 - 运行成本分项（元/m³）：电费 {elec_cost}，氧源 {lox_cost}，催化剂折旧 {catalyst_cost}，合计 {total_cost}
-- 估算设备投资：{capex} 万元（测算假设：反应器 {reactor_wan} 万元/m³、臭氧系统 {o3_wan} 万元/(kg/h)，按臭氧 kg/h 计价，不是 kg/d）
-- 静态回收期：投资/年毛利 = {payback_eq}；收费 {tariff} 元/m³ 为测算假设。OPEX 高于收费时必须写「无法回收」，禁止写「无法回收 = x 年」，禁止用年收入做除数。
+- 估算设备投资：{capex} 万元（固定公式：反应器 1.2 万元/m³、臭氧系统 8 万元/(kg/h)，按臭氧 kg/h 计价，不是 kg/d）
+- 静态回收期：投资/年毛利 = {payback_eq}；收费按固定 15 元/m³。OPEX 高于收费时必须写「无法回收」，禁止写「无法回收 = x 年」，禁止用年收入做除数。
 - 年运行天数 330，禁止写成 365。所需 k 仅对照，禁止说已用于定容积或臭氧。
 - 液氧按质量：臭氧/0.10，禁止用密度约 1000 kg/m³ 改单位。禁止未渲染 LaTeX。禁止把并列写成双塔串联。
 - 污染物 COD 贡献（ThOD）：{thod_shares}。合计必须为 100%。禁止用浓度合计当 COD 占比，禁止编造未输入物种。
@@ -241,7 +245,7 @@ def mock_rag_search(industry: str, pollutants: List[Dict], total_cod: float) -> 
 
 
 def mock_llm_call(prompt: str, context: Dict) -> str:
-    """离线兜底报告。数字全部引用锁定核算, 不另算一套。"""
+    """按固定公式生成报告。数字全部引用锁定核算, 不另算一套。"""
     econ = context.get("econ") or estimate_economics(
         context["flow_rate"], context["total_cod"])
     total = float(context["total_cod"])
@@ -255,7 +259,7 @@ def mock_llm_call(prompt: str, context: Dict) -> str:
     payback_eq = context.get("payback_eq") or "—"
     crn_txt = context.get("expected_removal") or ""
     formula_pct = context.get("formula_pct", 0.0)
-    return f"""> 当前未配置 DeepSeek API Key, 以下为**本地确定性核算**生成的示例报告, 结构与 LLM 输出一致。
+    return f"""> 本报告由平台按**固定公式**核算，下文数字与页面锁定卡一致。
 
 # 催化臭氧氧化反应器设计与运行成本估算报告
 
@@ -290,9 +294,8 @@ def mock_llm_call(prompt: str, context: Dict) -> str:
 | 催化剂折旧 | {econ['catalyst_ton']:.2f} 吨 / 3 年 / 330 天 | 80000 元/吨 | {econ['catalyst_cost']:.3f} |
 | **合计** | | | **{econ['total_cost']:.3f}** |
 
-设备投资 {econ['capex_wan']:.1f} 万元。
-静态回收期按投资/年毛利: {payback_eq}。收费 {econ.get('tariff', 15):.0f} 元/m³ 为测算假设。
-设备单价为测算假设: 反应器 {econ.get('reactor_wan_per_m3', 1.2):.1f} 万元/m³、臭氧系统 {econ.get('o3_wan_per_kg_h', 8.0):.1f} 万元/(kg/h)。
+设备投资按固定公式: 容积×1.2 万元/m³ + 臭氧 kg/h×8 万元/(kg/h) = {econ['capex_wan']:.1f} 万元。
+静态回收期 = 投资 / 年毛利: {payback_eq}。年毛利 = 15 元/m³ × 年水量 − 年运行成本；年运行 330 天。
 """
 
 
@@ -464,15 +467,26 @@ def payback_equation_text(econ: Dict) -> str:
 @st.cache_data(show_spinner=False)
 def cached_recommend(flow_tpd: float, k1: float, k2: float, cod: float,
                      k_scale: float, target_removal: float = 0.0,
-                     cache_tag: str = "crn-target-v1") -> Optional[Dict]:
+                     cache_tag: str = "crn-target-v2") -> Optional[Dict]:
     try:
-        return recommend_reactor(
+        rec = recommend_reactor(
             flow_tpd=flow_tpd, k1=k1, k2=k2,
             initial_cod=cod, k_scale=k_scale,
             target_removal=target_removal)
+        rec["fallback"] = False
+        return rec
     except Exception as e:
-        logger.warning("反向搜索失败: %s", e)
-        return None
+        logger.warning("反向搜索失败, 改用公式结构: %s", e)
+        try:
+            rec = fallback_reactor(
+                flow_tpd=flow_tpd, k1=k1, k2=k2,
+                initial_cod=cod, k_scale=k_scale,
+                target_removal=target_removal)
+            rec["fallback"] = True
+            return rec
+        except Exception as e2:
+            logger.warning("公式结构也失败: %s", e2)
+            return None
 
 
 @st.cache_data(show_spinner=False)
@@ -767,12 +781,7 @@ def markdown_to_docx_bytes(md: str) -> bytes:
 
 
 def call_llm(prompt: str, context: Dict) -> str:
-    """优先调用 DeepSeek 生成报告; 无 Key 或失败则回退 mock_llm_call。"""
-    resp = chat([{"role": "user", "content": prompt}], temperature=0.1)
-    if resp.ok and resp.content.strip():
-        logger.info("报告由 %s/%s 生成", resp.backend, resp.model)
-        return resp.content
-    logger.warning("LLM 不可用 (%s), 使用本地兜底报告", resp.error)
+    """成本报告按固定公式生成, 不依赖大模型改数字。"""
     return mock_llm_call(prompt, context)
 
 
@@ -808,8 +817,8 @@ CRN：{CRN_FORMULA}。N={crn_n}，τ={tau_txt} min。卡片去除率 {crn_pct:.1
 | 氧源 (液氧) | 臭氧 {econ['o3_kg_per_m3']:.4f} kg/m³ / 0.10 = {econ['lox_kg_per_m3']:.3f} kg/m³ × 1.0 元/kg | {econ['lox_cost']:.3f} |
 | 催化剂折旧 | {econ['catalyst_ton']:.2f} t，ρ=1.20 t/m³，3 年/330 天 | {econ['catalyst_cost']:.3f} |
 | **运行成本合计** | | **{econ['total_cost']:.3f}** |
-| 估算设备投资 | 测算假设：反应器 {econ.get('reactor_wan_per_m3', 1.2):.1f} 万元/m³ + 臭氧系统 {econ.get('o3_wan_per_kg_h', 8.0):.1f} 万元/(kg/h) | {econ['capex_wan']:.1f} 万元 |
-| 静态回收期 | 投资/年毛利（收费 {econ.get('tariff', 15):.0f} 元/m³ 为测算假设） | {pb_eq} |
+| 估算设备投资 | 容积×{REACTOR_WAN_PER_M3:.1f} 万元/m³ + 臭氧 kg/h×{O3_WAN_PER_KG_H:.1f} 万元/(kg/h) | {econ['capex_wan']:.1f} 万元 |
+| 静态回收期 | 投资/年毛利（年收入=15 元/m³×年水量，年运行 330 天） | {pb_eq} |
 """
 
 
@@ -920,19 +929,6 @@ with st.sidebar:
     st.caption("默认: 负载型金属氧化物 + 固定床 2-5 mm + 微米气泡, 三项倍率均为 1。")
 
     st.divider()
-    st.subheader("测算假设（可改）")
-    reactor_wan = st.number_input(
-        "反应器投资 (万元/m³)", min_value=0.1, max_value=30.0,
-        value=float(REACTOR_WAN_PER_M3), step=0.1, key="reactor_wan_v1")
-    o3_wan = st.number_input(
-        "臭氧系统投资 (万元/(kg/h))", min_value=1.0, max_value=40.0,
-        value=float(O3_WAN_PER_KG_H), step=0.5, key="o3_wan_v1")
-    tariff_yuan = st.number_input(
-        "假设处理收费 (元/m³)", min_value=0.0, max_value=100.0,
-        value=float(TARIFF_YUAN_PER_M3), step=1.0, key="tariff_v1")
-    st.caption("均为测算假设，不是核实市场价。臭氧按 kg/h 计价，建议 5–10 万元/(kg/h)。")
-
-    st.divider()
     status = backend_status()
     if status.get("deepseek"):
         st.success("DeepSeek API 已配置")
@@ -995,8 +991,10 @@ if inputs_ok:
             float(flow_rate), float(_kinfo_view["k1_base"]),
             float(_kinfo_view["k2_base"]), float(total_cod),
             float(_kinfo_view["k_scale"]),
-            float(target_removal_pct) / 100.0, "crn-target-v1")
+            float(target_removal_pct) / 100.0, "crn-target-v2")
 if _rec_view:
+    if _rec_view.get("fallback"):
+        st.info("未找到 CFD-ML 权重，本页结构与成本按固定公式估算，公式见成本卡与报告附录。")
     try:
         _sol_now = solve_n_cstr(
             hrt_min=float(_rec_view["hrt_min"]),
@@ -1103,9 +1101,6 @@ if _rec_view:
         bed_frac=float(_rec_view["bed_frac"]),
         n_units=n_u,
         qg_unit_m3h=float(_rec_view["Qg_m3h"]),
-        reactor_wan_per_m3=float(reactor_wan),
-        o3_wan_per_kg_h=float(o3_wan),
-        tariff=float(tariff_yuan),
     )
 
 if inputs_ok and _rec_view:
@@ -1205,9 +1200,9 @@ if _econ_view:
         f"分项：电费 {_econ_view['elec_cost']:.3f} + 氧源 {_econ_view['lox_cost']:.3f} "
         f"+ 催化剂 {_econ_view['catalyst_cost']:.3f} = {_econ_view['total_cost']:.3f} 元/m³。"
         f"HRT {_econ_view['hrt_min']:.2f} min。"
-        f"投资测算：反应器 {_econ_view.get('reactor_wan_per_m3', 1.2):.1f} 万元/m³，"
-        f"臭氧 {_econ_view.get('o3_kg_h', _econ_view['o3_kg_per_day']/24):.2f} kg/h × "
-        f"{_econ_view.get('o3_wan_per_kg_h', 8):.1f} 万元/(kg/h)。"
+        f"投资 = 容积×{REACTOR_WAN_PER_M3:.1f} 万元/m³ + "
+        f"臭氧 kg/h×{O3_WAN_PER_KG_H:.1f} 万元/(kg/h) "
+        f"= {_econ_view['capex_wan']:.1f} 万元。"
         f"版本 {CALC_VERSION}。"
     )
 
@@ -1219,144 +1214,58 @@ with left:
         "生成设计与运行成本估算报告", type="primary",
         width="stretch", disabled=not inputs_ok)
 with right:
-    st.caption("检索知识库(RAG)后，用锁定数字生成报告；大模型只写叙述，不得改数字。")
+    st.caption("按固定公式生成报告，附录写明每项怎么算。")
 
 if not inputs_ok:
     st.info("请填写大于 0 的处理水量和 COD（或污染物浓度）后生成报告。")
-
-_saved_keep = st.session_state.get("saved_report")
-if _saved_keep:
-    st.caption("已有报告可继续下载；新报告生成成功后才会覆盖。")
-    st.download_button(
-        "下载已生成报告 (Word)", data=_saved_keep["docx"],
-        file_name=_saved_keep["name"],
-        mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        key="dl_report_keep")
+elif generate and not _rec_view:
+    st.error("结构计算失败，无法生成报告。请检查水量和 COD 后重试。")
 
 if generate and inputs_ok and _rec_view and _econ_view:
-    pollutant_details = "; ".join(
-        f"{p['name']} {p['concentration']:.1f} mg/L (ThOD {p['thod']})"
-        for p in pollutants)
-    kinfo = _kinfo_view
-    rec = _rec_view
-    inv = _inv_view
-    econ = _econ_view
-    crn_pct = float(rec["cod_removal"]) * 100.0
-    formula_pct = float(rec.get("formula_removal") or 0.0) * 100.0
-    expected_removal = (
-        f"{crn_pct:.1f}% (CFD-ML+CRN，HRT {rec['hrt_min']:.2f} min，"
-        f"N_CRN={int((rec.get('crn') or {}).get('n_cstr') or round(rec['n_cstr']))})"
-    )
-    thod_shares = thod_share_text(pollutants, total_cod)
-    o3_eq = o3_equation_text(econ, total_cod)
-    pb_eq = payback_equation_text(econ)
-    with st.status("知识库检索中...", expanded=False) as status_box:
-        tech_rag = search_k_rag(
-            catalyst_bin, packing_bin, bubble_bin, pollutants)
-        industry_rag = mock_rag_search(industry, pollutants, total_cod)
-        rag_context = tech_rag + "\n\n" + industry_rag
-        status_box.update(label="知识库检索完成", state="complete")
-    with st.expander("知识库(RAG)检索上下文", expanded=False):
-        st.text(rag_context)
-
-    pb = econ.get("payback_years")
-    pb_txt = f"{pb:.1f} 年" if pb is not None else "无法回收"
-    prompt = LLM_PROMPT_TEMPLATE.format(
-        industry=industry,
-        flow_rate=f"{flow_rate:.0f}",
-        total_cod=f"{total_cod:.1f}",
-        pollutant_details=pollutant_details,
-        rag_context=rag_context,
-        catalyst_label=kinfo["catalyst_label"],
-        packing_label=kinfo["packing_label"],
-        bubble_label=kinfo["bubble_label"],
-        k_formula=kinfo["formula"],
-        k1_base=f"{kinfo['k1_base']:.4f}",
-        k2_base=f"{kinfo['k2_base']:.4f}",
-        k1_eff=f"{kinfo['k1_eff']:.4f}",
-        k2_eff=f"{kinfo['k2_eff']:.4f}",
-        crn_removal=expected_removal,
-        calc_version=CALC_VERSION,
-        flow_tpd_txt=f"{econ['flow_m3d']:.0f}",
-        flow_m3h_txt=f"{econ['flow_m3h']:.2f}",
-        daily_cod_load_txt=f"{daily_cod_load:.1f}",
-        crn_removal_pct=f"{crn_pct:.1f}",
-        formula_removal_pct=f"{formula_pct:.1f}",
-        tis_formula=TIS_FORMULA,
-        o3_eq=o3_eq,
-        o3_kg_d=f"{econ['o3_kg_per_day']:.1f}",
-        o3_kg_m3=f"{econ['o3_kg_per_m3']:.4f}",
-        lox_kg_m3=f"{econ['lox_kg_per_m3']:.3f}",
-        thod_shares=thod_shares,
-        payback_eq=pb_eq,
-        qg_total=f"{econ['qg_total_m3h']:.1f}",
-        catalyst_ton=f"{econ['catalyst_ton']:.2f}",
-        elec_cost=f"{econ['elec_cost']:.3f}",
-        lox_cost=f"{econ['lox_cost']:.3f}",
-        catalyst_cost=f"{econ['catalyst_cost']:.3f}",
-        total_cost=f"{econ['total_cost']:.3f}",
-        capex=f"{econ['capex_wan']:.1f}",
-        payback=pb_txt,
-        reactor_wan=f"{econ.get('reactor_wan_per_m3', reactor_wan):.1f}",
-        o3_wan=f"{econ.get('o3_wan_per_kg_h', o3_wan):.1f}",
-        tariff=f"{econ.get('tariff', tariff_yuan):.0f}",
-        **rec_prompt_fields(rec),
-        **crn_prompt_fields(rec),
-        **inverse_prompt_fields(inv, float(target_removal_pct)),
-    )
-    context = {
-        "industry": industry,
-        "flow_rate": flow_rate,
-        "total_cod": total_cod,
-        "pollutants": pollutants,
-        "expected_removal": expected_removal,
-        "catalyst_label": kinfo["catalyst_label"],
-        "packing_label": kinfo["packing_label"],
-        "bubble_label": kinfo["bubble_label"],
-        "econ": econ,
-        "thod_shares": thod_shares,
-        "o3_eq": o3_eq,
-        "payback_eq": pb_eq,
-        "formula_pct": formula_pct,
-    }
-    allowed_names = set()
-    for p in pollutants:
-        allowed_names.add(str(p.get("name") or ""))
-        allowed_names.add(str(p.get("en") or ""))
-        allowed_names.add(_pollutant_zh(str(p.get("en") or "")))
-    locked_block = (
-        "## 锁定核算摘要（正文冲突时以本段和附录为准）\n\n"
-        f"- 设计 k1_eff={kinfo['k1_eff']:.4f} 1/min（COD 加权×倍率）\n"
-        f"- CRN 去除率卡片 {crn_pct:.1f}%，未修约 {econ['design_removal']:.6f}\n"
-        f"- 臭氧 {o3_eq}\n"
-        f"- 液氧 = 臭氧 {econ['o3_kg_per_m3']:.4f} kg/m³ / 0.10 "
-        f"= {econ['lox_kg_per_m3']:.3f} kg/m³ × 1.0 元/kg\n"
-        f"- 回收期 投资/年毛利：{pb_eq}\n"
-        f"- COD 贡献：{thod_shares}\n"
-        f"- 已选强化：{kinfo['catalyst_label']} / {kinfo['packing_label']} / "
-        f"{kinfo['bubble_label']}；未选用条件不改变参数\n"
-    )
-    with st.status("生成报告中...", expanded=False) as status_box:
-        llm_md = sanitize_report(call_llm(prompt, context))
-        llm_md = enforce_locked_narrative(llm_md, {
-            "allowed_names": allowed_names,
+    try:
+        rec = _rec_view
+        econ = _econ_view
+        kinfo = _kinfo_view
+        crn_pct = float(rec["cod_removal"]) * 100.0
+        formula_pct = float(rec.get("formula_removal") or 0.0) * 100.0
+        expected_removal = (
+            f"{crn_pct:.1f}% (CRN，HRT {rec['hrt_min']:.2f} min，"
+            f"N={int((rec.get('crn') or {}).get('n_cstr') or round(rec['n_cstr']))})"
+        )
+        thod_shares = thod_share_text(pollutants, total_cod)
+        o3_eq = o3_equation_text(econ, total_cod)
+        pb_eq = payback_equation_text(econ)
+        context = {
+            "industry": industry,
+            "flow_rate": flow_rate,
+            "total_cod": total_cod,
+            "pollutants": pollutants,
+            "expected_removal": expected_removal,
+            "catalyst_label": kinfo["catalyst_label"],
+            "packing_label": kinfo["packing_label"],
+            "bubble_label": kinfo["bubble_label"],
+            "econ": econ,
             "thod_shares": thod_shares,
+            "o3_eq": o3_eq,
             "payback_eq": pb_eq,
-            "payback_none": econ.get("payback_years") is None,
-            "o3_val": f"{econ['o3_kg_per_day']:.1f}",
-            "locked_block": locked_block,
-        })
-        appendix = build_locked_appendix(
-            econ, rec, kinfo, float(target_removal_pct), formula_pct, crn_pct,
-            total_cod, thod_shares)
-        report_md = llm_md.rstrip() + "\n" + appendix
-        status_box.update(label="报告生成完成", state="complete")
-    st.session_state["saved_report"] = {
-        "md": report_md,
-        "docx": markdown_to_docx_bytes(report_md),
-        "name": f"ozonation_report_{industry}_{int(flow_rate)}tpd.docx",
-        "econ": econ,
-    }
+            "formula_pct": formula_pct,
+        }
+        with st.status("正在按固定公式生成报告...", expanded=False) as status_box:
+            report_md = sanitize_report(mock_llm_call("", context))
+            report_md = report_md.rstrip() + "\n" + build_locked_appendix(
+                econ, rec, kinfo, float(target_removal_pct), formula_pct,
+                crn_pct, total_cod, thod_shares)
+            docx = markdown_to_docx_bytes(report_md)
+            status_box.update(label="报告生成完成", state="complete")
+        st.session_state["saved_report"] = {
+            "md": report_md,
+            "docx": docx,
+            "name": f"ozonation_report_{industry}_{int(flow_rate)}tpd.docx",
+            "econ": econ,
+        }
+    except Exception as err:
+        logger.exception("生成报告失败")
+        st.error(f"生成报告失败：{err}")
 
 saved = st.session_state.get("saved_report")
 if saved:
@@ -1365,7 +1274,8 @@ if saved:
     st.download_button(
         "下载报告 (Word)", data=saved["docx"],
         file_name=saved["name"],
-        mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+        mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        key="dl_report_main")
 
 st.markdown(
     '<div style="text-align:center;color:#64748b;font-size:0.85rem;padding:1.2rem 0 0.4rem;">'

@@ -278,6 +278,72 @@ def load_bundle(path=None) -> Dict:
     return joblib.load(p)
 
 
+def fallback_reactor(
+    flow_tpd: float,
+    k1: float,
+    k2: float,
+    initial_cod: float,
+    k_scale: float = 1.0,
+    target_removal: float = 0.90,
+) -> Dict:
+    """无 CFD-ML 权重时按 CRN 反推 HRT, 用并列塔给出可计算的结构。"""
+    from module3_ml.crn_ode_solver import (
+        invert_hrt_crn, solve_n_cstr, tanks_in_series_removal,
+    )
+
+    ql_total = max(float(flow_tpd), 1e-6) / 24.0
+    target = max(float(target_removal or 0.90), 0.50)
+    n_cfd = 6.0
+    inv = invert_hrt_crn(
+        k1, k2, n_cfd, max(initial_cod, 1e-6), target, k_scale=k_scale)
+    d = 2.0
+    area = math.pi * (d / 2.0) ** 2
+    v_need = ql_total * float(inv["hrt_min"]) / 60.0
+    n_units = max(1, int(math.ceil(v_need / max(area * H_MAX_BUILD, 1e-9))))
+    n_units = min(n_units, N_UNITS_SEARCH_CAP)
+    h = min(max(v_need / n_units / area, H_RANGE[0]), H_MAX_BUILD)
+    geom_vol = area * h
+    total_vol = geom_vol * n_units
+    ql = ql_total / n_units
+    hrt_min = _geom_hrt_min(geom_vol, ql)
+    bed = 0.35
+    glr = 8.0
+    sol = solve_n_cstr(
+        hrt_min, k1, k2, max(initial_cod, 1e-6), n_cstr=n_cfd, k_scale=k_scale)
+    k_eff = float(k1) * max(float(k_scale), 1e-9)
+    return {
+        "H_m": float(h),
+        "D_m": float(d),
+        "bed_frac": bed,
+        "bed_h_m": float(h * bed),
+        "Ql_m3h": float(ql),
+        "glr": glr,
+        "Qg_m3h": float(ql * glr),
+        "vl_mh": _vl_mh(ql, d),
+        "hrt_s": float(hrt_min * 60.0),
+        "n_cstr": n_cfd,
+        "holdup": 0.12,
+        "dp_kpa": 80.0,
+        "hrt_min": float(hrt_min),
+        "hrt_ml_min": float(hrt_min),
+        "cod_removal": float(sol["final_cod_removal_rate"]),
+        "formula_removal": tanks_in_series_removal(k_eff, hrt_min, n_cfd),
+        "crn": _plain_crn(sol),
+        "geom_vol_m3": float(geom_vol),
+        "total_geom_vol_m3": float(total_vol),
+        "n_units": int(n_units),
+        "ql_total_m3h": float(ql_total),
+        "best_removal_in_grid": float(sol["final_cod_removal_rate"]),
+        "meets_target": float(sol["final_cod_removal_rate"]) + 1e-6 >= target,
+        "target_removal": target,
+        "flow_tpd": float(flow_tpd),
+        "fallback": True,
+        "hrt_needed_min": float(inv["hrt_min"]),
+        "vol_needed_m3": float(v_need),
+        "vol_gap_m3": max(0.0, v_need - total_vol),
+    }
+
+
 def predict_flowfield(rows: List[Dict], bundle=None) -> pd.DataFrame:
     """批量预测 HRT/N/持气率/压降。"""
     bundle = bundle or load_bundle()
